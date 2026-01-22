@@ -33,6 +33,6 @@ This library is licensed under the AGPLv3. The licensing text is located at the
 root of this repository in the `LICENSE` file.
 
 ```
-// © Copyright 2026 Tommy Breslein
-// SPDX-License-Identifier: AGPL-3.0-or-later
+ * Copyright © 2026 Tommy Breslein <https://www.codeberg.org/tbreslein>
+ * SPDX-License-Identifier: AGPL-3.0-or-later
 ```
