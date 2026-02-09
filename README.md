@@ -7,7 +7,7 @@ Tommy's itty-bitty C library
 | file name                | description                                         |
 |--------------------------|-----------------------------------------------------|
 | DATA STRUCTURES          |                                                     |
-| [ ] allocator.h          | allocators: linear, growable arenas, scratch-arenas |
+| [ ] allocator.h          | allocators: bump, bump-arenas, scratch-arenas       |
 | [ ] string.h             | length based strings                                |
 | [ ] dynarray.h           | generic dynamic array                               |
 | [ ] single-linked-list.h | generic single linked list                          |
