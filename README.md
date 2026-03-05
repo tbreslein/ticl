@@ -21,6 +21,7 @@ Tommy's itty-bitty C library
 | ALGORITHMS               |                                                     |
 | [ ] sort.h               | generic sorting algorithms                          |
 | PARSERS                  |                                                     |
+| [ ] args.h               | minimal cli args parser                             |
 | [ ] yaml.h               | minimal yaml parser, not fully spec-compliant       |
 | [ ] markdown.h           | minimal markdown parser, not fully spec-compliant   |
 | MISC                     |                                                     |
