@@ -14,4 +14,5 @@
  * [ginger bill: memory allocation strategies](https://www.gingerbill.org/series/memory-allocation-strategies/)
  * [antonz: allocators](https://antonz.org/allocators/)
  * [antonz: interfaces in C](https://antonz.org/interfaces-in-c/)
+ * [libcaffeine](https://codeberg.org/SMicucci/libcaffeine)
 */
