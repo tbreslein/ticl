@@ -17,19 +17,18 @@ static int add(int x, int y) { return x + y; }
 // This test will simply succeed, and thus be listed as a successful test
 TICL_TEST_CASE(add_success) { ticl_assert_eq(add(1, 1), 2, "1 + 1 == 2"); }
 
-// One of these asserts will fail, so this test function will be listed as
-// failed
-TICL_TEST_CASE(add_fail)
+// ticl_assert_gt checks that lhs > rhs
+TICL_TEST_CASE(add_greater)
 {
-    ticl_assert_gt(add(0, 1), 2, "0 + 1 > 2");
+    ticl_assert_gt(add(0, 3), 2, "0 + 3 > 2");
     ticl_assert_gt(add(2, 1), 2, "2 + 1 > 2");
 }
 
-// This one's going to fail too
-TICL_TEST_CASE(foobar)
+// string assertions compare null terminated strings
+TICL_TEST_CASE(strings)
 {
     ticl_assert_streq("foo", "foo", "\"foo\" == \"foo\"");
-    ticl_assert_strneq("bar", "bar", "\"bar\" != \"bar\"");
+    ticl_assert_strneq("bar", "baz", "\"bar\" != \"baz\"");
 }
 
 // Your test executable needs a main function. You can write your own, but you
@@ -58,6 +57,6 @@ TICL_TEST_MAIN()
     // register this test case to run. argument must match the name of a test
     // case.
     TICL_RUN_TEST_CASE(add_success);
-    TICL_RUN_TEST_CASE(add_fail);
-    TICL_RUN_TEST_CASE(foobar);
+    TICL_RUN_TEST_CASE(add_greater);
+    TICL_RUN_TEST_CASE(strings);
 }

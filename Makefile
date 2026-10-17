@@ -5,12 +5,15 @@ TEST_SRCS := $(wildcard test/*.c)
 SRCS := include/*.h test/*.c examples/*.c
 export CFLAGS
 
-.PHONY: all test lint format-check format clean
+.PHONY: all test examples lint format-check format clean
 
-all: test
+all: test examples
 
 test:
-	@sh scripts/test.sh
+	@sh scripts/test.sh test
+
+examples:
+	@sh scripts/test.sh examples
 
 lint:
 	@sh scripts/lint.sh
