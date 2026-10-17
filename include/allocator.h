@@ -62,7 +62,7 @@ typedef struct
     void *self;
 } TiclAllocator;
 
-static inline size_t ticl_calc_size(size_t size, size_t count)
+[[maybe_unused]] static inline size_t ticl_calc_size(size_t size, size_t count)
 {
     if (count > 0 && size > SIZE_MAX / count) {
         return 0;
@@ -88,31 +88,25 @@ static inline size_t ticl_calc_size(size_t size, size_t count)
 
 // >>> LIBC-ALLOCATOR
 // for when you just want to run malloc and free under the hood
-static inline TiclAllocResult ticl_allocator_libc_alloc(
-    void *self, size_t size, size_t align)
+[[nodiscard]] static inline TiclAllocResult ticl_allocator_libc_alloc(
+    [[maybe_unused]] void *self, size_t size, [[maybe_unused]] size_t align)
 {
-    (void)self;
-    (void)align;
-
     if (size == 0) {
-        return (TiclAllocResult){NULL, TiclAllocError_Overflow};
+        return (TiclAllocResult){nullptr, TiclAllocError_Overflow};
     }
 
     void *ptr = malloc(size);
     if (!ptr) {
-        return (TiclAllocResult){NULL, TiclAllocError_OOM};
+        return (TiclAllocResult){nullptr, TiclAllocError_OOM};
     }
 
     return (TiclAllocResult){ptr, TiclAllocError_None};
 }
 
-static inline TiclAllocResult ticl_allocator_libc_realloc(
-    void *self, void *ptr, size_t old_size, size_t new_size, size_t align)
+[[nodiscard]] static inline TiclAllocResult ticl_allocator_libc_realloc(
+    [[maybe_unused]] void *self, void *ptr, [[maybe_unused]] size_t old_size,
+    size_t new_size, [[maybe_unused]] size_t align)
 {
-    (void)self;
-    (void)old_size;
-    (void)align;
-
     if (new_size == 0) {
         return (TiclAllocResult){ptr, TiclAllocError_Overflow};
     }
@@ -125,23 +119,21 @@ static inline TiclAllocResult ticl_allocator_libc_realloc(
     return (TiclAllocResult){new_ptr, TiclAllocError_None};
 }
 
-static inline void ticl_allocator_libc_free(
-    void *self, void *ptr, size_t size, size_t align)
+static inline void ticl_allocator_libc_free([[maybe_unused]] void *self,
+    void *ptr, [[maybe_unused]] size_t size, [[maybe_unused]] size_t align)
 {
-    (void)self;
-    (void)size;
-    (void)align;
     free(ptr);
 }
 
-static inline TiclAllocator ticl_allocator_libc_init(void)
+[[nodiscard, maybe_unused]] static inline TiclAllocator
+ticl_allocator_libc_init(void)
 {
     static const struct __TiclAllocatorInterface mtab = {
         .alloc = ticl_allocator_libc_alloc,
         .realloc = ticl_allocator_libc_realloc,
         .free = ticl_allocator_libc_free,
     };
-    return (TiclAllocator){.m = &mtab, .self = NULL};
+    return (TiclAllocator){.m = &mtab, .self = nullptr};
 }
 
 // >>> STACK BUMP ALLOCATOR

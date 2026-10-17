@@ -211,13 +211,10 @@ enum TiclTestColor
 typedef struct
 {
     /// exit the test immediately after the first failed assertion
-    int fail_fast;
+    bool fail_fast;
 
     /// enforce colorless output
     int color;
-
-    /// this field only exists to make the main macro work pre C23
-    int _ignore_this;
 } __TICL_TEST_CONFIG__;
 
 /// Runs the ticl test case `name`. The argument for this macro is the name of a
@@ -243,7 +240,7 @@ typedef struct
     void __ticl_test_proxy_main__(__TICL_TEST_CONTAINER__ *__tc);              \
     int main(void)                                                             \
     {                                                                          \
-        __TICL_TEST_CONFIG__ config = {._ignore_this = 0, __VA_ARGS__};        \
+        __TICL_TEST_CONFIG__ config = {__VA_ARGS__};                           \
         int use_color;                                                         \
         printf("color = %d\n", config.color);                                  \
         switch (config.color) {                                                \
