@@ -5,7 +5,7 @@ Tommy's itty-bitty C library
 ## modules
 
 | file name                | description                                         |
-|--------------------------|-----------------------------------------------------|
+| ------------------------ | --------------------------------------------------- |
 | DATA STRUCTURES          |                                                     |
 | [ ] allocator.h          | allocators: bump, bump-arenas, scratch-arenas       |
 | [ ] string.h             | length based strings                                |
@@ -25,7 +25,7 @@ Tommy's itty-bitty C library
 | [ ] yaml.h               | minimal yaml parser, not fully spec-compliant       |
 | [ ] markdown.h           | minimal markdown parser, not fully spec-compliant   |
 | MISC                     |                                                     |
-| [ ] test.h               | testing framework                                   |
+| [x] test.h               | testing framework                                   |
 | [ ] bench.h              | microbenchmark framework                            |
 
 ## licensing
