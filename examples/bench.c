@@ -5,6 +5,4 @@
 #include "../include/bench.h"
 #include <stdio.h>
 
-int main(void) {
-    puts("TODO: example bench");
-}
+int main(void) { puts("TODO: example bench"); }

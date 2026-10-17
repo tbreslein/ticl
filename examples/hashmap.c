@@ -5,6 +5,4 @@
 #include "../include/hashmap.h"
 #include <stdio.h>
 
-int main(void) {
-    puts("TODO: example hashmap");
-}
+int main(void) { puts("TODO: example hashmap"); }

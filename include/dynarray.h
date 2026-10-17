@@ -8,4 +8,4 @@
 /* REFERENCES:
  * [templates in C](https://www.davidpriver.com/ctemplates.html)
  * [dynamic arrays in C](https://www.bytesbeneath.com/p/dynamic-arrays-in-c)
-*/
+ */

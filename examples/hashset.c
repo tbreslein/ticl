@@ -5,6 +5,4 @@
 #include "../include/hashset.h"
 #include <stdio.h>
 
-int main(void) {
-    puts("TODO: example hashset");
-}
+int main(void) { puts("TODO: example hashset"); }

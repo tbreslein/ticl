@@ -5,6 +5,4 @@
 #include "../include/sort.h"
 #include <stdio.h>
 
-int main(void) {
-    puts("TODO: example sort");
-}
+int main(void) { puts("TODO: example sort"); }

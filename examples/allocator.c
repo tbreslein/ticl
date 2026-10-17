@@ -5,6 +5,4 @@
 #include "../include/allocator.h"
 #include <stdio.h>
 
-int main(void) {
-    puts("TODO: example allocator");
-}
+int main(void) { puts("TODO: example allocator"); }

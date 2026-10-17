@@ -5,6 +5,4 @@
 #include "../include/double-linked-list.h"
 #include <stdio.h>
 
-int main(void) {
-    puts("TODO: example double-linked-list");
-}
+int main(void) { puts("TODO: example double-linked-list"); }

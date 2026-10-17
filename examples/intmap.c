@@ -5,6 +5,4 @@
 #include "../include/intmap.h"
 #include <stdio.h>
 
-int main(void) {
-    puts("TODO: example intmap");
-}
+int main(void) { puts("TODO: example intmap"); }

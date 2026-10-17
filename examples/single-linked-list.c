@@ -5,6 +5,4 @@
 #include "../include/single-linked-list.h"
 #include <stdio.h>
 
-int main(void) {
-    puts("TODO: example single-linked-list");
-}
+int main(void) { puts("TODO: example single-linked-list"); }

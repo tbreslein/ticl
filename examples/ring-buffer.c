@@ -5,6 +5,4 @@
 #include "../include/ring-buffer.h"
 #include <stdio.h>
 
-int main(void) {
-    puts("TODO: example ring-buffer");
-}
+int main(void) { puts("TODO: example ring-buffer"); }

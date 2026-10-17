@@ -5,6 +5,4 @@
 #include "../include/args.h"
 #include <stdio.h>
 
-int main(void) {
-    puts("TODO: example args");
-}
+int main(void) { puts("TODO: example args"); }

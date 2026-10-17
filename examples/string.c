@@ -5,6 +5,4 @@
 #include "../include/string.h"
 #include <stdio.h>
 
-int main(void) {
-    puts("TODO: example string");
-}
+int main(void) { puts("TODO: example string"); }

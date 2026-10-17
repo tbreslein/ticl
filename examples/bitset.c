@@ -5,6 +5,4 @@
 #include "../include/bitset.h"
 #include <stdio.h>
 
-int main(void) {
-    puts("TODO: example bitset");
-}
+int main(void) { puts("TODO: example bitset"); }

@@ -5,6 +5,4 @@
 #include "../include/markdown.h"
 #include <stdio.h>
 
-int main(void) {
-    puts("TODO: example markdown");
-}
+int main(void) { puts("TODO: example markdown"); }

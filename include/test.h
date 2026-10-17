@@ -10,7 +10,8 @@
 // requires at least C23
 
 /*
-  Usage example (for a possibly more up-to-date example, check ticl/examples/test.c:
+  Usage example (for a possibly more up-to-date example, check
+ticl/examples/test.c:
 
   ```c
 #include "../include/test.h"
@@ -224,7 +225,7 @@ typedef struct
 /// `TICL_TEST_MAIN` macro.
 ///
 /// For usage, see `TICL_TEST_MAIN`.
-#define TICL_RUN_TEST_CASE(_name)                                               \
+#define TICL_RUN_TEST_CASE(_name)                                              \
     do {                                                                       \
         if (__tc->len >= MAX_TEST_NUM) {                                       \
             fprintf(stderr,                                                    \
@@ -233,7 +234,7 @@ typedef struct
             exit(1);                                                           \
         }                                                                      \
         __tc->tests[__tc->len++] = (__TICL_TEST__){                            \
-            .name = #_name, .fn = __ticl_test_case_proxy_##_name};               \
+            .name = #_name, .fn = __ticl_test_case_proxy_##_name};             \
     } while (0);
 
 /// Custom main function to run ticl test cases using the TICL_RUN_TEST_CASE
@@ -244,10 +245,10 @@ typedef struct
     {                                                                          \
         __TICL_TEST_CONFIG__ config = {._ignore_this = 0, __VA_ARGS__};        \
         int use_color;                                                         \
-        printf("color = %d\n", config.color); \
+        printf("color = %d\n", config.color);                                  \
         switch (config.color) {                                                \
         case TiclTestColorAuto: {                                              \
-            use_color = (isatty(1) == 1);                                     \
+            use_color = (isatty(1) == 1);                                      \
         }; break;                                                              \
         case TiclTestColorForce: {                                             \
             use_color = 0;                                                     \
@@ -295,7 +296,7 @@ typedef struct
                 }                                                              \
             }                                                                  \
         }                                                                      \
-        return 0;                                                              \
+        return num_fail_tests > 0;                                             \
     }                                                                          \
     void __ticl_test_proxy_main__(__TICL_TEST_CONTAINER__ *__tc)
 
@@ -345,8 +346,8 @@ int __TICL_ASSERT_SUCCESS__(const char *const expr,
 {
     o->succ_assertions++;
     fprintf(stdout, "[ %sSUCCESS%s ]: %s (%s)\n",
-            c->color ? _ticl_test_color_bold_green : "",
-            c->color ? _ticl_test_color_reset : "", description, expr);
+        c->color ? _ticl_test_color_bold_green : "",
+        c->color ? _ticl_test_color_reset : "", description, expr);
     return 0;
 }
 
@@ -357,7 +358,6 @@ int __TICL_ASSERT_FAILURE__(const char *const expr, const char *const file,
     o->fail_assertions++;
     fprintf(stderr, "[ %sFAILURE%s ]: %s (%s) ===> assert location: %s:%d\n",
         c->color ? _ticl_test_color_bold_red : "",
-        c->color ? _ticl_test_color_reset : "", description, expr, file,
-        line);
+        c->color ? _ticl_test_color_reset : "", description, expr, file, line);
     return 1;
 }

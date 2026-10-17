@@ -5,6 +5,4 @@
 #include "../include/dynarray.h"
 #include <stdio.h>
 
-int main(void) {
-    puts("TODO: example dynarray");
-}
+int main(void) { puts("TODO: example dynarray"); }

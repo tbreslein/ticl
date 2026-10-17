@@ -5,6 +5,4 @@
 #include "../include/yaml.h"
 #include <stdio.h>
 
-int main(void) {
-    puts("TODO: example yaml");
-}
+int main(void) { puts("TODO: example yaml"); }
