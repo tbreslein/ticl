@@ -34,6 +34,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 typedef enum
 {
@@ -136,17 +137,99 @@ ticl_allocator_libc_init(void)
     return (TiclAllocator){.m = &mtab, .self = nullptr};
 }
 
-// >>> STACK BUMP ALLOCATOR
-// Simple bump allocator on a static array
+// >>> BUMP ALLOCATOR
+// Simple bump allocator over a caller-provided buffer; the buffer may have
+// any storage duration (static, stack, heap) and any alignment
+typedef struct
+{
+    uint8_t *buf;
+    size_t cap;
+    size_t used;
+} TiclAllocatorBump;
 
-// >>> HEAP BUMP ALLOCATOR
-// Simple bump allocator on dynamically allocated memory
+[[nodiscard]] static inline TiclAllocResult ticl_allocator_bump_alloc(
+    void *self, size_t size, size_t align)
+{
+    if (size == 0) {
+        return (TiclAllocResult){nullptr, TiclAllocError_Overflow};
+    }
+
+    TiclAllocatorBump *a = (TiclAllocatorBump *)self;
+    // round the actual pointer up for alignment (align is a power of two);
+    // aligning the address, not the offset, keeps this correct for buffers
+    // that are not themselves aligned
+    uintptr_t start =
+        ((uintptr_t)(a->buf + a->used) + align - 1) & ~(uintptr_t)(align - 1);
+    size_t offset = (size_t)(start - (uintptr_t)a->buf);
+    if (offset > a->cap || size > a->cap - offset) {
+        return (TiclAllocResult){nullptr, TiclAllocError_OOM};
+    }
+
+    a->used = offset + size;
+    return (TiclAllocResult){(void *)start, TiclAllocError_None};
+}
+
+[[nodiscard]] static inline TiclAllocResult ticl_allocator_bump_realloc(
+    void *self, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    if (new_size == 0) {
+        return (TiclAllocResult){ptr, TiclAllocError_Overflow};
+    }
+
+    if (ptr == nullptr) {
+        return ticl_allocator_bump_alloc(self, new_size, align);
+    }
+
+    TiclAllocatorBump *a = (TiclAllocatorBump *)self;
+
+    // in case the last allocation was for the same memory chunk, we can reuse
+    // it and just grow or shrink it in place
+    if ((uint8_t *)ptr + old_size == a->buf + a->used) {
+        size_t start = a->used - old_size;
+        if (new_size > a->cap - start) {
+            return (TiclAllocResult){nullptr, TiclAllocError_OOM};
+        }
+        a->used = start + new_size;
+        return (TiclAllocResult){ptr, TiclAllocError_None};
+    }
+
+    TiclAllocResult res = ticl_allocator_bump_alloc(self, new_size, align);
+    if (res.err != TiclAllocError_None) {
+        return res;
+    }
+    memcpy(res.ptr, ptr, old_size < new_size ? old_size : new_size);
+    return res;
+}
+
+static inline void ticl_allocator_bump_free([[maybe_unused]] void *self,
+    [[maybe_unused]] void *ptr, [[maybe_unused]] size_t size,
+    [[maybe_unused]] size_t align)
+{
+    // NO OP
+}
+
+[[nodiscard, maybe_unused]] static inline TiclAllocator
+ticl_allocator_bump_init(
+    TiclAllocatorBump *state, uint8_t *buf, size_t capacity)
+{
+    static const struct __TiclAllocatorInterface mtab = {
+        .alloc = ticl_allocator_bump_alloc,
+        .realloc = ticl_allocator_bump_realloc,
+        .free = ticl_allocator_bump_free,
+    };
+
+    state->buf = buf;
+    state->cap = capacity;
+    state->used = 0;
+
+    return (TiclAllocator){.m = &mtab, .self = state};
+}
 
 // >>> BUMP SCRATCH ALLOCATOR
 // Scratch allocator based on a bump allocator
 
 // >>> ARENA ALLOCATOR
-// Growable arena allocator based on the heap bump allocator
+// Growable arena allocator based on the bump allocator
 
 // >>> ARENA SCRATCH ALLOCATOR
 // Scratch allocator based on an arena allocator

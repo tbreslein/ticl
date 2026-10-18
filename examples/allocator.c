@@ -49,5 +49,38 @@ int main(void)
     putchar('\n');
     ticl_free_n(a, arr, 8);
 
+    // the bump allocator serves allocations from a caller-provided buffer;
+    // state and buffer must both outlive the allocator handle
+    static uint8_t buf[256];
+    TiclAllocatorBump state;
+    TiclAllocator bump = ticl_allocator_bump_init(&state, buf, sizeof(buf));
+
+    // allocations are just pointer bumps: fast, but never freed individually.
+    // reclaim everything at once by re-initializing the state
+    res = ticl_alloc_n(bump, int, 16);
+    if (res.err != TiclAllocError_None) {
+        fputs("bump allocation failed\n", stderr);
+        return 1;
+    }
+    arr = res.ptr;
+    for (int i = 0; i < 16; i++) {
+        arr[i] = i * i;
+    }
+
+    // growing the most recent allocation extends it in place
+    res = bump.m->realloc(
+        bump.self, arr, 16 * sizeof(int), 32 * sizeof(int), alignof(int));
+    if (res.err != TiclAllocError_None) {
+        fputs("bump reallocation failed\n", stderr);
+        return 1;
+    }
+    arr = res.ptr;
+    printf("bump array:");
+    for (int i = 0; i < 16; i++) {
+        printf(" %d", arr[i]);
+    }
+    putchar('\n');
+    printf("bump used: %zu of %zu bytes\n", state.used, state.cap);
+
     return 0;
 }
