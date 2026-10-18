@@ -59,12 +59,6 @@
 // needed for allocators that use memcpy and/or memmove
 #include <string.h>
 
-// needed for arenas to use mmap and munmap
-#include <sys/mman.h>
-
-// needed for getpagesize
-#include <unistd.h>
-
 typedef enum
 {
     TiclAllocError_None = 0,
@@ -107,11 +101,15 @@ typedef struct
 #define ticl_alloc_n(a, T, n)                                                  \
     ((a).m->alloc((a).self, ticl_calc_size(sizeof(T), (n)), alignof(T)))
 
-/// Free an item allocated with ticl_alloc.
+/// Free an item allocated with ticl_alloc. Note that bump and arena
+/// allocators implement free as a no-op: their memory is reclaimed all at
+/// once via their reset functions, not per allocation.
 #define ticl_free(a, ptr)                                                      \
     ((a).m->free((a).self, (ptr), sizeof(*(ptr)), alignof(typeof(*(ptr)))))
 
-/// Free n item allocated with ticl_alloc_n.
+/// Free n item allocated with ticl_alloc_n. Note that bump and arena
+/// allocators implement free as a no-op: their memory is reclaimed all at
+/// once via their reset functions, not per allocation.
 #define ticl_free_n(a, ptr, n)                                                 \
     ((a).m->free((a).self, (ptr), ticl_calc_size(sizeof(*(ptr)), (n)),         \
         alignof(typeof(*(ptr)))))
@@ -278,6 +276,11 @@ ticl_allocator_bump_init(
 //   again. Without it, the scratch's allocations stay consumed and the
 //   backing allocator cannot hand that space out again.
 // - Nested scratches must be reset in reverse order of creation.
+// - realloc of a pointer allocated BEFORE the checkpoint may consume
+//   post-checkpoint memory for the copy (or, if it was the last pre-
+//   checkpoint allocation, grow it in place past the checkpoint). The
+//   scratch reset then either reclaims that copy or truncates the grown
+//   tail. Don't realloc outer allocations through a scratch.
 typedef struct
 {
     TiclAllocatorBump *backing_allocator;
@@ -334,35 +337,104 @@ ticl_allocator_bump_scratch_init(
     return (TiclAllocator){.m = &mtab, .self = state};
 }
 
+// >>> OS ABSTRACTION
+// platform-specific virtual memory operations used by the arena allocator
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+
+[[nodiscard, maybe_unused]] static inline void *ticl__os_mem_map(size_t size)
+{
+#if defined(_WIN32)
+    return VirtualAlloc(
+        nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+#else
+    void *p = mmap(nullptr, size, PROT_READ | PROT_WRITE,
+        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? nullptr : p;
+#endif
+}
+
+[[maybe_unused]] static inline void ticl__os_mem_unmap(
+    void *ptr, [[maybe_unused]] size_t size)
+{
+#if defined(_WIN32)
+    // VirtualFree releases the whole region; size is ignored
+    VirtualFree(ptr, 0, MEM_RELEASE);
+#else
+    munmap(ptr, size);
+#endif
+}
+
+[[nodiscard, maybe_unused]] static inline size_t ticl__os_page_size(void)
+{
+#if defined(_WIN32)
+    SYSTEM_INFO info;
+    GetSystemInfo(&info);
+    return info.dwPageSize;
+#else
+    return (size_t)sysconf(_SC_PAGESIZE);
+#endif
+}
+
 // >>> ARENA ALLOCATOR
 
-// Growable arena allocator based on the bump allocator. This allocator creates
-// a linked list of instances of its backing allocator. By default, the initial
-// node contains a full memory page of backing memory. The growth factor for
-// each new node is 2.
+// Growable arena allocator based on the bump allocator. This allocator
+// creates a linked list of instances of its backing allocator. By default,
+// the initial node contains a full memory page of backing memory. The growth
+// factor for each new node is TICL_ARENA_GROWTH_FACTOR (default 2).
+//
+// Scratch resets retain nodes created after the checkpoint instead of
+// unmapping them: they stay linked past the tail and growth reuses them
+// before mapping new memory. ticl_allocator_arena_reset and
+// ticl_allocator_arena_deinit do unmap.
+#ifndef TICL_ARENA_GROWTH_FACTOR
+#define TICL_ARENA_GROWTH_FACTOR 2
+#endif
+
 typedef struct TiclAllocatorArenaNode
 {
     TiclAllocatorBump backing_allocator;
     struct TiclAllocatorArenaNode *next;
+    // total size of the underlying OS mapping, header included
+    size_t mapped_size;
 } TiclAllocatorArenaNode;
 
 [[nodiscard]] static inline TiclAllocatorArenaNode *
 ticl_allocator_arena_node_init(size_t capacity)
 {
-    // TODO: this only works on macos and linux; needs VirtualAlloc on windows
-    // don't know what to use on openbsd, freebsd and netbsd
-    uint8_t *buf = mmap(nullptr, capacity, PROT_READ | PROT_WRITE,
-        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    uint8_t *buf = ticl__os_mem_map(capacity);
+    if (buf == nullptr) {
+        return nullptr;
+    }
 
     TiclAllocatorArenaNode *node = (TiclAllocatorArenaNode *)buf;
     buf += sizeof(TiclAllocatorArenaNode);
 
+    // the node header lives inside the mapping, so the bump allocator only
+    // gets what's left
     TiclAllocatorBump state = {};
-    (void)ticl_allocator_bump_init(&state, buf, capacity);
+    (void)ticl_allocator_bump_init(
+        &state, buf, capacity - sizeof(TiclAllocatorArenaNode));
 
     node->backing_allocator = state;
     node->next = nullptr;
+    node->mapped_size = capacity;
     return node;
+}
+
+// unmaps the node and every node linked after it
+static inline void ticl_allocator_arena_node_unmap_chain(
+    TiclAllocatorArenaNode *node)
+{
+    while (node) {
+        TiclAllocatorArenaNode *next = node->next;
+        ticl__os_mem_unmap(node, node->mapped_size);
+        node = next;
+    }
 }
 
 typedef struct
@@ -371,51 +443,79 @@ typedef struct
     TiclAllocatorArenaNode *tail;
 } TiclAllocatorArena;
 
+// allocates size bytes from the tail; on OOM, advances the tail through
+// nodes retained by scratch resets before mapping a new one
+[[nodiscard]] static inline TiclAllocResult ticl_allocator_arena_alloc_grow(
+    TiclAllocatorArena *a, size_t size, size_t align)
+{
+    // reuse retained nodes (kept linked past the tail by scratch resets)
+    // before mapping new memory
+    while (a->tail->next) {
+        a->tail = a->tail->next;
+        a->tail->backing_allocator.used = 0;
+        TiclAllocResult res =
+            ticl_allocator_bump_alloc(&a->tail->backing_allocator, size, align);
+        if (res.err != TiclAllocError_OOM) {
+            return res;
+        }
+    }
+
+    // map a new node; it must be able to fit the allocation
+    size_t new_cap = a->tail->backing_allocator.cap * TICL_ARENA_GROWTH_FACTOR;
+    if (new_cap < size + sizeof(TiclAllocatorArenaNode)) {
+        new_cap = size + sizeof(TiclAllocatorArenaNode);
+    }
+    TiclAllocatorArenaNode *new_tail = ticl_allocator_arena_node_init(new_cap);
+    if (new_tail == nullptr) {
+        return (TiclAllocResult){nullptr, TiclAllocError_OOM};
+    }
+    a->tail->next = new_tail;
+    a->tail = new_tail;
+
+    return ticl_allocator_bump_alloc(&a->tail->backing_allocator, size, align);
+}
+
 [[nodiscard]] static inline TiclAllocResult ticl_allocator_arena_alloc(
     void *self, size_t size, size_t align)
 {
     TiclAllocatorArena *a = (TiclAllocatorArena *)self;
+    if (a->tail == nullptr) {
+        // init failed to map any memory
+        return (TiclAllocResult){nullptr, TiclAllocError_OOM};
+    }
+
     TiclAllocResult res =
         ticl_allocator_bump_alloc(&a->tail->backing_allocator, size, align);
-
     if (res.err != TiclAllocError_OOM) {
         return res;
     }
 
-    // backing allocator is full, so need to add a new node
-    TiclAllocatorArenaNode *new_tail =
-        ticl_allocator_arena_node_init(a->tail->backing_allocator.cap * 2);
-    a->tail->next = new_tail;
-    a->tail = new_tail;
-
-    res = ticl_allocator_bump_alloc(a->tail, size, align);
-
-    return (TiclAllocResult){.ptr = res.ptr, res.err};
+    return ticl_allocator_arena_alloc_grow(a, size, align);
 }
 
 [[nodiscard]] static inline TiclAllocResult ticl_allocator_arena_realloc(
     void *self, void *ptr, size_t old_size, size_t new_size, size_t align)
 {
     TiclAllocatorArena *a = (TiclAllocatorArena *)self;
+    if (a->tail == nullptr) {
+        // init failed to map any memory
+        return (TiclAllocResult){nullptr, TiclAllocError_OOM};
+    }
+
     TiclAllocResult res = ticl_allocator_bump_realloc(
         &a->tail->backing_allocator, ptr, old_size, new_size, align);
-
     if (res.err != TiclAllocError_OOM) {
         return res;
     }
 
-    // // backing allocator is full, so need to add a new node
-    TiclAllocatorArenaNode *new_tail =
-        ticl_allocator_arena_node_init(a->tail->backing_allocator.cap * 2);
-    a->tail->next = new_tail;
-    a->tail = new_tail;
-
-    res = ticl_allocator_bump_alloc(a->tail, new_size, align);
+    res = ticl_allocator_arena_alloc_grow(a, new_size, align);
     if (res.err != TiclAllocError_None) {
         return res;
     }
 
-    memcpy(res.ptr, ptr, old_size < new_size ? old_size : new_size);
+    if (ptr != nullptr) {
+        memcpy(res.ptr, ptr, old_size < new_size ? old_size : new_size);
+    }
     return res;
 }
 
@@ -426,19 +526,44 @@ static inline void ticl_allocator_arena_free([[maybe_unused]] void *self,
     // NO OP
 }
 
-/// Resets the backing allocator to the checkpoint taken at init. Pointers
-/// handed out through the scratch since init are invalidated; allocations
-/// made before init remain valid.
+/// Resets the arena: every node except the last one is unmapped; the last
+/// node is emptied and becomes the new head. All pointers previously handed
+/// out are invalidated, and all live scratch checkpoints with them.
+///
+/// Node capacities grow monotonically along the chain, so the last node is
+/// the largest. Keeping it lets grow/reset loops (e.g. resetting at the end
+/// of every loop iteration) settle into a single node instead of regrowing
+/// from a small head every time.
 [[maybe_unused]] static inline void ticl_allocator_arena_reset(
     TiclAllocatorArena *self)
 {
-    TiclAllocatorArenaNode *current = self->head;
-    while (current->next) {
-        // TODO: this only works on macos and linux; needs VirtualFree on
-        // windows; don't know what to use on openbsd, freebsd and netbsd
-        munmap(current, current->backing_allocator.cap);
-        current = current->next;
+    if (self->head == nullptr) {
+        return;
     }
+    TiclAllocatorArenaNode *last = self->head;
+    while (last->next) {
+        last = last->next;
+    }
+    TiclAllocatorArenaNode *current = self->head;
+    while (current != last) {
+        TiclAllocatorArenaNode *next = current->next;
+        ticl__os_mem_unmap(current, current->mapped_size);
+        current = next;
+    }
+    last->next = nullptr;
+    last->backing_allocator.used = 0;
+    self->head = last;
+    self->tail = last;
+}
+
+/// Unmaps the entire arena, head included. The arena must not be used
+/// afterwards.
+[[maybe_unused]] static inline void ticl_allocator_arena_deinit(
+    TiclAllocatorArena *self)
+{
+    ticl_allocator_arena_node_unmap_chain(self->head);
+    self->head = nullptr;
+    self->tail = nullptr;
 }
 
 [[nodiscard, maybe_unused]] static inline TiclAllocator
@@ -450,9 +575,8 @@ ticl_allocator_arena_init(TiclAllocatorArena *state, size_t capacity)
         .free = ticl_allocator_arena_free,
     };
 
-    if (capacity == 0) {
-        // TODO: don't know which platforms actually support this function
-        capacity = getpagesize();
+    if (capacity <= sizeof(TiclAllocatorArenaNode)) {
+        capacity = ticl__os_page_size();
     }
 
     state->head = ticl_allocator_arena_node_init(capacity);
@@ -475,6 +599,10 @@ ticl_allocator_arena_init(TiclAllocatorArena *state, size_t capacity)
 //   again. Without it, the scratch's allocations stay consumed and the
 //   backing allocator cannot hand that space out again.
 // - Nested scratches must be reset in reverse order of creation.
+// - realloc of a pointer allocated BEFORE the checkpoint may consume
+//   post-checkpoint memory for the copy (or grow the last pre-checkpoint
+//   allocation in place past the checkpoint). Don't realloc outer
+//   allocations through a scratch.
 typedef struct
 {
     TiclAllocatorArena *backing_allocator;
@@ -511,9 +639,10 @@ static inline void ticl_allocator_arena_scratch_free(
 [[maybe_unused]] static inline void ticl_allocator_arena_scratch_reset(
     TiclAllocatorArenaScratch *self)
 {
+    // nodes created since the checkpoint stay mapped and linked past the
+    // tail; growth reuses them before mapping new memory
     self->backing_allocator->tail = self->checkpoint_node;
-    self->backing_allocator->tail->backing_allocator.used =
-        self->checkpoint_used;
+    self->checkpoint_node->backing_allocator.used = self->checkpoint_used;
 }
 
 /// Creates a scratch allocator over `backing_allocator`, checkpointing its

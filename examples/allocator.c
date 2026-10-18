@@ -120,5 +120,52 @@ int main(void)
     printf("bump used after scratch reset: %zu\n", state.used);
     printf("outer allocation still alive: %d\n", *y);
 
+    // the arena is a bump allocator that grows: it mmaps a new, doubly-sized
+    // node whenever the current one runs out. capacity 0 defaults to one
+    // memory page
+    TiclAllocatorArena arena;
+    TiclAllocator ar = ticl_allocator_arena_init(&arena, 0);
+
+    // small allocations just bump within the current node
+    res = ticl_alloc(ar, int);
+    if (res.err != TiclAllocError_None) {
+        fputs("arena allocation failed\n", stderr);
+        return 1;
+    }
+    int *z = res.ptr;
+    *z = 11;
+
+    // an allocation bigger than the node grows the arena instead of failing
+    res = ticl_alloc_n(ar, uint8_t, 100000);
+    if (res.err != TiclAllocError_None) {
+        fputs("arena growth failed\n", stderr);
+        return 1;
+    }
+    printf("arena nodes after big alloc: %s\n",
+        arena.head != arena.tail ? "more than one" : "one");
+
+    // arena scratch works like bump scratch, checkpointing the node chain
+    TiclAllocatorArenaScratch arena_scratch_state;
+    TiclAllocator arena_scratch =
+        ticl_allocator_arena_scratch_init(&arena_scratch_state, &arena);
+
+    res = ticl_alloc_n(arena_scratch, int, 8);
+    if (res.err != TiclAllocError_None) {
+        fputs("arena scratch allocation failed\n", stderr);
+        return 1;
+    }
+    arr = res.ptr;
+    for (int i = 0; i < 8; i++) {
+        arr[i] = i + i;
+    }
+
+    // mandatory: reset before using the arena again; z stays valid
+    ticl_allocator_arena_scratch_reset(&arena_scratch_state);
+    printf("arena allocation still alive: %d\n", *z);
+
+    // deinit unmaps every node; use reset instead if you want to keep the
+    // largest node and reuse the arena
+    ticl_allocator_arena_deinit(&arena);
+
     return 0;
 }

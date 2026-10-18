@@ -513,6 +513,228 @@ TICL_TEST_CASE(bump_scratch_oom)
     ticl_assert_eq(fits.err, TiclAllocError_None, "alloc that fits succeeds");
 }
 
+TICL_TEST_CASE(arena_alloc_single)
+{
+    TiclAllocatorArena arena;
+    TiclAllocator a = ticl_allocator_arena_init(&arena, 0);
+
+    TiclAllocResult res = ticl_alloc(a, int);
+    ticl_assert_eq(res.err, TiclAllocError_None, "alloc succeeds");
+    ticl_assert_neq(res.ptr, NULL, "alloc returns non-null ptr");
+
+    int *p = res.ptr;
+    *p = 42;
+    ticl_assert_eq(*p, 42, "allocated memory is writable and readable");
+
+    ticl_allocator_arena_deinit(&arena);
+}
+
+TICL_TEST_CASE(arena_alloc_zero_size)
+{
+    TiclAllocatorArena arena;
+    TiclAllocator a = ticl_allocator_arena_init(&arena, 0);
+
+    TiclAllocResult res = a.m->alloc(a.self, 0, 8);
+    ticl_assert_eq(res.err, TiclAllocError_Overflow, "zero-size alloc errors");
+    ticl_assert_eq(res.ptr, NULL, "zero-size alloc returns null ptr");
+
+    ticl_allocator_arena_deinit(&arena);
+}
+
+TICL_TEST_CASE(arena_growth)
+{
+    // small capacity forces the arena to add nodes
+    TiclAllocatorArena arena;
+    TiclAllocator a = ticl_allocator_arena_init(&arena, 256);
+
+    TiclAllocResult first = ticl_alloc_n(a, uint8_t, 200);
+    ticl_assert_eq(first.err, TiclAllocError_None, "first alloc succeeds");
+    ticl_assert_eq(arena.head, arena.tail, "one node suffices initially");
+
+    uint8_t *p = first.ptr;
+    for (int i = 0; i < 200; i++) {
+        p[i] = (uint8_t)i;
+    }
+
+    TiclAllocResult second = ticl_alloc_n(a, uint8_t, 200);
+    ticl_assert_eq(second.err, TiclAllocError_None, "growing alloc succeeds");
+    ticl_assert_neq(
+        arena.head, arena.tail, "a second node was added on growth");
+
+    int ok = 1;
+    for (int i = 0; i < 200; i++) {
+        ok = ok && p[i] == (uint8_t)i;
+    }
+    ticl_assert(ok, "old node contents survive growth");
+
+    ticl_allocator_arena_deinit(&arena);
+}
+
+TICL_TEST_CASE(arena_big_alloc)
+{
+    // an allocation larger than the doubled capacity must still succeed:
+    // the new node grows to fit
+    TiclAllocatorArena arena;
+    TiclAllocator a = ticl_allocator_arena_init(&arena, 256);
+
+    TiclAllocResult res = ticl_alloc_n(a, uint8_t, 4096);
+    ticl_assert_eq(res.err, TiclAllocError_None, "oversized alloc succeeds");
+
+    uint8_t *p = res.ptr;
+    for (int i = 0; i < 4096; i++) {
+        p[i] = (uint8_t)(i % 251);
+    }
+    int ok = 1;
+    for (int i = 0; i < 4096; i++) {
+        ok = ok && p[i] == (uint8_t)(i % 251);
+    }
+    ticl_assert(ok, "oversized allocation is fully usable");
+
+    ticl_allocator_arena_deinit(&arena);
+}
+
+TICL_TEST_CASE(arena_realloc)
+{
+    TiclAllocatorArena arena;
+    TiclAllocator a = ticl_allocator_arena_init(&arena, 512);
+
+    TiclAllocResult res = ticl_alloc_n(a, int, 25);
+    ticl_assert_eq(res.err, TiclAllocError_None, "initial alloc succeeds");
+
+    int *p = res.ptr;
+    for (int i = 0; i < 25; i++) {
+        p[i] = i + 1;
+    }
+
+    // growing the last allocation within the node extends it in place
+    TiclAllocResult grown = a.m->realloc(
+        a.self, p, 25 * sizeof(int), 50 * sizeof(int), alignof(int));
+    ticl_assert_eq(grown.err, TiclAllocError_None, "in-place realloc succeeds");
+    ticl_assert_eq(grown.ptr, res.ptr, "in-place realloc keeps the pointer");
+
+    // growing beyond the node moves the allocation to a new node and copies
+    grown = a.m->realloc(
+        a.self, p, 50 * sizeof(int), 2000 * sizeof(int), alignof(int));
+    ticl_assert_eq(grown.err, TiclAllocError_None, "growing realloc succeeds");
+
+    int *q = grown.ptr;
+    int ok = 1;
+    for (int i = 0; i < 25; i++) {
+        ok = ok && q[i] == i + 1;
+    }
+    ticl_assert(ok, "moved realloc preserves old contents");
+
+    ticl_allocator_arena_deinit(&arena);
+}
+
+TICL_TEST_CASE(arena_reset)
+{
+    TiclAllocatorArena arena;
+    TiclAllocator a = ticl_allocator_arena_init(&arena, 256);
+
+    TiclAllocResult first = ticl_alloc_n(a, uint8_t, 200);
+    ticl_assert_eq(first.err, TiclAllocError_None, "first alloc succeeds");
+    TiclAllocResult second = ticl_alloc_n(a, uint8_t, 200);
+    ticl_assert_eq(second.err, TiclAllocError_None, "growing alloc succeeds");
+    ticl_assert_neq(arena.head, arena.tail, "arena has grown");
+
+    size_t head_cap = arena.head->backing_allocator.cap;
+    TiclAllocatorArenaNode *largest = arena.tail;
+    ticl_allocator_arena_reset(&arena);
+
+    ticl_assert_eq(arena.head, largest, "reset keeps the largest node");
+    ticl_assert_eq(arena.tail, largest, "reset collapses to a single node");
+    ticl_assert_eq(largest->backing_allocator.used, 0, "node is emptied");
+    ticl_assert_eq(largest->next, NULL, "smaller nodes are unmapped");
+    ticl_assert_gt(
+        largest->backing_allocator.cap, head_cap, "kept node is the largest");
+
+    TiclAllocResult again = ticl_alloc_n(a, uint8_t, 200);
+    ticl_assert_eq(again.err, TiclAllocError_None, "alloc after reset works");
+
+    ticl_allocator_arena_deinit(&arena);
+}
+
+TICL_TEST_CASE(arena_scratch_reset_restores)
+{
+    TiclAllocatorArena arena;
+    TiclAllocator a = ticl_allocator_arena_init(&arena, 256);
+
+    TiclAllocResult outer = ticl_alloc_n(a, int, 25);
+    ticl_assert_eq(outer.err, TiclAllocError_None, "outer alloc succeeds");
+    int *o = outer.ptr;
+    for (int i = 0; i < 25; i++) {
+        o[i] = i + 1;
+    }
+
+    TiclAllocatorArenaScratch scratch_state;
+    TiclAllocator scratch =
+        ticl_allocator_arena_scratch_init(&scratch_state, &arena);
+    TiclAllocatorArenaNode *checkpoint_node = arena.tail;
+    size_t checkpoint_used = arena.tail->backing_allocator.used;
+
+    // force the scratch to grow the arena
+    TiclAllocResult inner = ticl_alloc_n(scratch, uint8_t, 2000);
+    ticl_assert_eq(inner.err, TiclAllocError_None, "scratch alloc succeeds");
+    ticl_assert_neq(arena.tail, checkpoint_node, "scratch grew the arena");
+    TiclAllocatorArenaNode *grown_node = arena.tail;
+
+    ticl_allocator_arena_scratch_reset(&scratch_state);
+    ticl_assert_eq(arena.tail, checkpoint_node, "reset restores the tail");
+    ticl_assert_eq(arena.tail->backing_allocator.used, checkpoint_used,
+        "reset restores the bump pointer");
+    ticl_assert_neq(
+        arena.tail->next, NULL, "scratch nodes are retained, not unmapped");
+
+    int ok = 1;
+    for (int i = 0; i < 25; i++) {
+        ok = ok && o[i] == i + 1;
+    }
+    ticl_assert(ok, "pre-checkpoint allocations survive the reset");
+
+    // growth reuses retained nodes before mapping new memory
+    TiclAllocResult again = ticl_alloc_n(a, uint8_t, 2000);
+    ticl_assert_eq(again.err, TiclAllocError_None, "re-alloc succeeds");
+    ticl_assert_eq(arena.tail, grown_node, "growth reuses the retained node");
+
+    ticl_allocator_arena_deinit(&arena);
+}
+
+TICL_TEST_CASE(arena_scratch_nested)
+{
+    TiclAllocatorArena arena;
+    TiclAllocator a = ticl_allocator_arena_init(&arena, 512);
+
+    TiclAllocResult outer = ticl_alloc(a, int);
+    ticl_assert_eq(outer.err, TiclAllocError_None, "outer alloc succeeds");
+
+    TiclAllocatorArenaScratch s1_state;
+    TiclAllocator s1 = ticl_allocator_arena_scratch_init(&s1_state, &arena);
+    size_t cp1 = arena.tail->backing_allocator.used;
+
+    TiclAllocResult a1 = ticl_alloc_n(s1, int, 4);
+    ticl_assert_eq(a1.err, TiclAllocError_None, "first scratch alloc succeeds");
+
+    TiclAllocatorArenaScratch s2_state;
+    TiclAllocator s2 = ticl_allocator_arena_scratch_init(&s2_state, &arena);
+    size_t cp2 = arena.tail->backing_allocator.used;
+
+    TiclAllocResult a2 = ticl_alloc_n(s2, int, 4);
+    ticl_assert_eq(
+        a2.err, TiclAllocError_None, "second scratch alloc succeeds");
+
+    // unwinding must happen in reverse order: innermost scratch first
+    ticl_allocator_arena_scratch_reset(&s2_state);
+    ticl_assert_eq(arena.tail->backing_allocator.used, cp2,
+        "inner reset restores its checkpoint");
+
+    ticl_allocator_arena_scratch_reset(&s1_state);
+    ticl_assert_eq(arena.tail->backing_allocator.used, cp1,
+        "outer reset restores its checkpoint");
+
+    ticl_allocator_arena_deinit(&arena);
+}
+
 TICL_TEST_MAIN()
 {
     TICL_RUN_TEST_CASE(libc_alloc_single);
@@ -538,4 +760,12 @@ TICL_TEST_MAIN()
     TICL_RUN_TEST_CASE(bump_scratch_nested);
     TICL_RUN_TEST_CASE(bump_scratch_realloc);
     TICL_RUN_TEST_CASE(bump_scratch_oom);
+    TICL_RUN_TEST_CASE(arena_alloc_single);
+    TICL_RUN_TEST_CASE(arena_alloc_zero_size);
+    TICL_RUN_TEST_CASE(arena_growth);
+    TICL_RUN_TEST_CASE(arena_big_alloc);
+    TICL_RUN_TEST_CASE(arena_realloc);
+    TICL_RUN_TEST_CASE(arena_reset);
+    TICL_RUN_TEST_CASE(arena_scratch_reset_restores);
+    TICL_RUN_TEST_CASE(arena_scratch_nested);
 }
