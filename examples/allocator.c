@@ -82,5 +82,43 @@ int main(void)
     putchar('\n');
     printf("bump used: %zu of %zu bytes\n", state.used, state.cap);
 
+    // reset invalidates every pointer handed out so far and makes the whole
+    // buffer reusable; this is how a bump allocator "frees"
+    ticl_allocator_bump_reset(&state);
+    printf("bump used after reset: %zu\n", state.used);
+
+    res = ticl_alloc(bump, int);
+    if (res.err != TiclAllocError_None) {
+        fputs("bump allocation after reset failed\n", stderr);
+        return 1;
+    }
+    int *y = res.ptr;
+    *y = 7;
+    printf("after reset: %d\n", *y);
+
+    // a scratch allocator checkpoints the bump allocator's state for a
+    // temporary scope: allocate freely through it, then reset to hand the
+    // space back to the backing allocator in one go
+    TiclAllocatorBumpScratch scratch_state;
+    TiclAllocator scratch =
+        ticl_allocator_bump_scratch_init(&scratch_state, &state);
+
+    res = ticl_alloc_n(scratch, int, 8);
+    if (res.err != TiclAllocError_None) {
+        fputs("scratch allocation failed\n", stderr);
+        return 1;
+    }
+    arr = res.ptr;
+    for (int i = 0; i < 8; i++) {
+        arr[i] = i + i;
+    }
+    printf("scratch used: %zu of %zu bytes\n", state.used, state.cap);
+
+    // mandatory: reset the scratch before using the backing allocator again.
+    // *y (allocated before the scratch) stays valid; arr does not
+    ticl_allocator_bump_scratch_reset(&scratch_state);
+    printf("bump used after scratch reset: %zu\n", state.used);
+    printf("outer allocation still alive: %d\n", *y);
+
     return 0;
 }

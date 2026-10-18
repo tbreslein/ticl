@@ -335,6 +335,184 @@ TICL_TEST_CASE(bump_realloc_oom)
     ticl_assert_eq(*p, 7, "original allocation survives failed realloc");
 }
 
+TICL_TEST_CASE(bump_reset)
+{
+    static uint8_t buf[64];
+    TiclAllocatorBump state;
+    TiclAllocator a = ticl_allocator_bump_init(&state, buf, sizeof(buf));
+
+    TiclAllocResult first = ticl_alloc_n(a, int, 8);
+    ticl_assert_eq(first.err, TiclAllocError_None, "initial alloc succeeds");
+    ticl_assert_gt(state.used, 0, "bump pointer has advanced");
+
+    ticl_allocator_bump_reset(&state);
+    ticl_assert_eq(state.used, 0, "reset zeroes the bump pointer");
+
+    // the whole buffer is reusable, starting from the front
+    TiclAllocResult second = ticl_alloc_n(a, int, 8);
+    ticl_assert_eq(
+        second.err, TiclAllocError_None, "post-reset alloc succeeds");
+    ticl_assert_eq(second.ptr, first.ptr, "post-reset alloc reuses the front");
+
+    // and the full capacity is available again
+    ticl_allocator_bump_reset(&state);
+    TiclAllocResult fill = ticl_alloc_n(a, uint8_t, sizeof(buf));
+    ticl_assert_eq(
+        fill.err, TiclAllocError_None, "full capacity available after reset");
+}
+
+TICL_TEST_CASE(bump_scratch_alloc)
+{
+    static uint8_t buf[64];
+    TiclAllocatorBump backing;
+    TiclAllocator bump = ticl_allocator_bump_init(&backing, buf, sizeof(buf));
+
+    TiclAllocResult outer = ticl_alloc(bump, int);
+    ticl_assert_eq(outer.err, TiclAllocError_None, "outer alloc succeeds");
+    *(int *)outer.ptr = 42;
+
+    TiclAllocatorBumpScratch scratch_state;
+    TiclAllocator scratch =
+        ticl_allocator_bump_scratch_init(&scratch_state, &backing);
+
+    TiclAllocResult inner = ticl_alloc_n(scratch, int, 4);
+    ticl_assert_eq(inner.err, TiclAllocError_None, "scratch alloc succeeds");
+
+    int *p = inner.ptr;
+    for (int i = 0; i < 4; i++) {
+        p[i] = i + 1;
+    }
+    ticl_assert(*(int *)outer.ptr == 42,
+        "scratch allocations do not clobber outer allocations");
+    ticl_assert_gt(backing.used, sizeof(int), "scratch advances the backing");
+}
+
+TICL_TEST_CASE(bump_scratch_reset_restores)
+{
+    static uint8_t buf[64];
+    TiclAllocatorBump backing;
+    TiclAllocator bump = ticl_allocator_bump_init(&backing, buf, sizeof(buf));
+
+    TiclAllocResult outer = ticl_alloc_n(bump, int, 4);
+    ticl_assert_eq(outer.err, TiclAllocError_None, "outer alloc succeeds");
+    int *o = outer.ptr;
+    for (int i = 0; i < 4; i++) {
+        o[i] = i + 1;
+    }
+    size_t checkpoint = backing.used;
+
+    TiclAllocatorBumpScratch scratch_state;
+    TiclAllocator scratch =
+        ticl_allocator_bump_scratch_init(&scratch_state, &backing);
+
+    TiclAllocResult inner = ticl_alloc_n(scratch, int, 8);
+    ticl_assert_eq(inner.err, TiclAllocError_None, "scratch alloc succeeds");
+
+    ticl_allocator_bump_scratch_reset(&scratch_state);
+    ticl_assert_eq(backing.used, checkpoint, "reset restores the checkpoint");
+
+    int ok = 1;
+    for (int i = 0; i < 4; i++) {
+        ok = ok && o[i] == i + 1;
+    }
+    ticl_assert(ok, "pre-checkpoint allocations survive the reset");
+
+    // the reclaimed space is reused from the checkpoint on
+    TiclAllocResult reuse = ticl_alloc_n(bump, int, 8);
+    ticl_assert_eq(reuse.err, TiclAllocError_None, "post-reset alloc succeeds");
+    ticl_assert_eq(
+        reuse.ptr, inner.ptr, "reclaimed space is reused from the checkpoint");
+}
+
+TICL_TEST_CASE(bump_scratch_nested)
+{
+    static uint8_t buf[128];
+    TiclAllocatorBump backing;
+    TiclAllocator bump = ticl_allocator_bump_init(&backing, buf, sizeof(buf));
+
+    TiclAllocResult outer = ticl_alloc(bump, int);
+    ticl_assert_eq(outer.err, TiclAllocError_None, "outer alloc succeeds");
+
+    TiclAllocatorBumpScratch s1_state;
+    TiclAllocator s1 = ticl_allocator_bump_scratch_init(&s1_state, &backing);
+    size_t cp1 = backing.used;
+
+    TiclAllocResult a1 = ticl_alloc_n(s1, int, 4);
+    ticl_assert_eq(a1.err, TiclAllocError_None, "first scratch alloc succeeds");
+
+    TiclAllocatorBumpScratch s2_state;
+    TiclAllocator s2 = ticl_allocator_bump_scratch_init(&s2_state, &backing);
+    size_t cp2 = backing.used;
+
+    TiclAllocResult a2 = ticl_alloc_n(s2, int, 4);
+    ticl_assert_eq(
+        a2.err, TiclAllocError_None, "second scratch alloc succeeds");
+
+    // unwinding must happen in reverse order: innermost scratch first
+    ticl_allocator_bump_scratch_reset(&s2_state);
+    ticl_assert_eq(backing.used, cp2, "inner reset restores its checkpoint");
+
+    ticl_allocator_bump_scratch_reset(&s1_state);
+    ticl_assert_eq(backing.used, cp1, "outer reset restores its checkpoint");
+}
+
+TICL_TEST_CASE(bump_scratch_realloc)
+{
+    static uint8_t buf[64];
+    TiclAllocatorBump backing;
+    (void)ticl_allocator_bump_init(&backing, buf, sizeof(buf));
+
+    TiclAllocatorBumpScratch scratch_state;
+    TiclAllocator scratch =
+        ticl_allocator_bump_scratch_init(&scratch_state, &backing);
+
+    TiclAllocResult res = ticl_alloc_n(scratch, int, 4);
+    ticl_assert_eq(res.err, TiclAllocError_None, "initial alloc succeeds");
+
+    int *p = res.ptr;
+    for (int i = 0; i < 4; i++) {
+        p[i] = i + 1;
+    }
+
+    // realloc forwards to the backing allocator; the scratch allocation is
+    // the last one, so it extends in place
+    TiclAllocResult grown = scratch.m->realloc(
+        scratch.self, p, 4 * sizeof(int), 8 * sizeof(int), alignof(int));
+    ticl_assert_eq(grown.err, TiclAllocError_None, "realloc succeeds");
+    ticl_assert_eq(grown.ptr, res.ptr, "realloc extends in place");
+
+    int *q = grown.ptr;
+    int ok = 1;
+    for (int i = 0; i < 4; i++) {
+        ok = ok && q[i] == i + 1;
+    }
+    ticl_assert(ok, "realloc preserves old contents");
+
+    ticl_allocator_bump_scratch_reset(&scratch_state);
+    ticl_assert_eq(backing.used, 0, "reset reclaims the grown allocation");
+}
+
+TICL_TEST_CASE(bump_scratch_oom)
+{
+    static uint8_t buf[16];
+    TiclAllocatorBump backing;
+    TiclAllocator bump = ticl_allocator_bump_init(&backing, buf, sizeof(buf));
+
+    TiclAllocResult outer = ticl_alloc_n(bump, uint8_t, 8);
+    ticl_assert_eq(outer.err, TiclAllocError_None, "outer alloc succeeds");
+
+    TiclAllocatorBumpScratch scratch_state;
+    TiclAllocator scratch =
+        ticl_allocator_bump_scratch_init(&scratch_state, &backing);
+
+    TiclAllocResult res = ticl_alloc_n(scratch, uint8_t, 9);
+    ticl_assert_eq(
+        res.err, TiclAllocError_OOM, "scratch sees the remaining capacity");
+
+    TiclAllocResult fits = ticl_alloc_n(scratch, uint8_t, 8);
+    ticl_assert_eq(fits.err, TiclAllocError_None, "alloc that fits succeeds");
+}
+
 TICL_TEST_MAIN()
 {
     TICL_RUN_TEST_CASE(libc_alloc_single);
@@ -354,4 +532,10 @@ TICL_TEST_MAIN()
     TICL_RUN_TEST_CASE(bump_realloc_copies);
     TICL_RUN_TEST_CASE(bump_realloc_zero_size);
     TICL_RUN_TEST_CASE(bump_realloc_oom);
+    TICL_RUN_TEST_CASE(bump_reset);
+    TICL_RUN_TEST_CASE(bump_scratch_alloc);
+    TICL_RUN_TEST_CASE(bump_scratch_reset_restores);
+    TICL_RUN_TEST_CASE(bump_scratch_nested);
+    TICL_RUN_TEST_CASE(bump_scratch_realloc);
+    TICL_RUN_TEST_CASE(bump_scratch_oom);
 }

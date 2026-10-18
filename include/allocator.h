@@ -138,6 +138,7 @@ ticl_allocator_libc_init(void)
 }
 
 // >>> BUMP ALLOCATOR
+
 // Simple bump allocator over a caller-provided buffer; the buffer may have
 // any storage duration (static, stack, heap) and any alignment
 typedef struct
@@ -208,6 +209,14 @@ static inline void ticl_allocator_bump_free([[maybe_unused]] void *self,
     // NO OP
 }
 
+/// Resets the allocator so the whole buffer can be reused. All pointers
+/// previously handed out are invalidated.
+[[maybe_unused]] static inline void ticl_allocator_bump_reset(
+    TiclAllocatorBump *self)
+{
+    self->used = 0;
+}
+
 [[nodiscard, maybe_unused]] static inline TiclAllocator
 ticl_allocator_bump_init(
     TiclAllocatorBump *state, uint8_t *buf, size_t capacity)
@@ -226,7 +235,75 @@ ticl_allocator_bump_init(
 }
 
 // >>> BUMP SCRATCH ALLOCATOR
-// Scratch allocator based on a bump allocator
+
+// Scratch allocator on top of a bump allocator. Saves the backing
+// allocator's state at init as a checkpoint, so a scope can allocate
+// temporary memory and release it all at once.
+//
+// Usage contract:
+// - While the scratch is in use, do NOT alloc/realloc through the backing
+//   allocator directly: the scratch is a checkpoint, and interleaved use
+//   corrupts data.
+// - When the scratch is no longer needed, you MUST call
+//   ticl_allocator_bump_scratch_reset before using the backing allocator
+//   again. Without it, the scratch's allocations stay consumed and the
+//   backing allocator cannot hand that space out again.
+// - Nested scratches must be reset in reverse order of creation.
+typedef struct
+{
+    TiclAllocatorBump *backing_allocator;
+    size_t checkpoint_used;
+} TiclAllocatorBumpScratch;
+
+[[nodiscard]] static inline TiclAllocResult ticl_allocator_bump_scratch_alloc(
+    void *self, size_t size, size_t align)
+{
+    TiclAllocatorBumpScratch *a = (TiclAllocatorBumpScratch *)self;
+    return ticl_allocator_bump_alloc(a->backing_allocator, size, align);
+}
+
+[[nodiscard]] static inline TiclAllocResult ticl_allocator_bump_scratch_realloc(
+    void *self, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    TiclAllocatorBumpScratch *a = (TiclAllocatorBumpScratch *)self;
+    return ticl_allocator_bump_realloc(
+        a->backing_allocator, ptr, old_size, new_size, align);
+}
+
+static inline void ticl_allocator_bump_scratch_free([[maybe_unused]] void *self,
+    [[maybe_unused]] void *ptr, [[maybe_unused]] size_t size,
+    [[maybe_unused]] size_t align)
+{
+    // NO OP
+}
+
+/// Resets the backing allocator to the checkpoint taken at init. Pointers
+/// handed out through the scratch since init are invalidated; allocations
+/// made before init remain valid.
+[[maybe_unused]] static inline void ticl_allocator_bump_scratch_reset(
+    TiclAllocatorBumpScratch *self)
+{
+    self->backing_allocator->used = self->checkpoint_used;
+}
+
+/// Creates a scratch allocator over `backing_allocator`, checkpointing its
+/// current state. You MUST pair this with ticl_allocator_bump_scratch_reset
+/// once the scratch allocations are no longer needed.
+[[nodiscard, maybe_unused]] static inline TiclAllocator
+ticl_allocator_bump_scratch_init(
+    TiclAllocatorBumpScratch *state, TiclAllocatorBump *backing_allocator)
+{
+    static const struct __TiclAllocatorInterface mtab = {
+        .alloc = ticl_allocator_bump_scratch_alloc,
+        .realloc = ticl_allocator_bump_scratch_realloc,
+        .free = ticl_allocator_bump_scratch_free,
+    };
+
+    state->backing_allocator = backing_allocator;
+    state->checkpoint_used = backing_allocator->used;
+
+    return (TiclAllocator){.m = &mtab, .self = state};
+}
 
 // >>> ARENA ALLOCATOR
 // Growable arena allocator based on the bump allocator
