@@ -382,7 +382,7 @@ TICL_TEST_CASE(bump_scratch_alloc)
     for (int i = 0; i < 4; i++) {
         p[i] = i + 1;
     }
-    ticl_assert(*(int *)outer.ptr == 42,
+    ticl_assert((*(int *)outer.ptr == 42),
         "scratch allocations do not clobber outer allocations");
     ticl_assert_gt(backing.used, sizeof(int), "scratch advances the backing");
 }
@@ -593,6 +593,30 @@ TICL_TEST_CASE(arena_big_alloc)
     ticl_allocator_arena_deinit(&arena);
 }
 
+TICL_TEST_CASE(arena_big_alloc_aligned)
+{
+    // grow-to-fit must reserve worst-case alignment padding: the node header
+    // is 40 bytes, so the usable region inside a fresh mapping is not
+    // 16-aligned, and an exactly-sized node would fail to fit the padding
+    struct Aligned16
+    {
+        alignas(16) uint8_t b;
+    };
+    ticl_assert_eq(alignof(struct Aligned16), 16, "test type is 16-aligned");
+
+    TiclAllocatorArena arena;
+    TiclAllocator a = ticl_allocator_arena_init(&arena, 256);
+
+    // 512 + header exceeds the doubled capacity (2 * 216), forcing a
+    // grow-to-fit node whose usable size is barely the allocation size
+    TiclAllocResult res = ticl_alloc_n(a, struct Aligned16, 32);
+    ticl_assert_eq(
+        res.err, TiclAllocError_None, "aligned grow-to-fit alloc succeeds");
+    ticl_assert_eq((uintptr_t)res.ptr % 16, 0, "returned ptr is 16-aligned");
+
+    ticl_allocator_arena_deinit(&arena);
+}
+
 TICL_TEST_CASE(arena_realloc)
 {
     TiclAllocatorArena arena;
@@ -735,6 +759,56 @@ TICL_TEST_CASE(arena_scratch_nested)
     ticl_allocator_arena_deinit(&arena);
 }
 
+TICL_TEST_CASE(bump_scratch_scoped_macro)
+{
+    static uint8_t buf[64];
+    TiclAllocatorBump backing;
+    TiclAllocator bump = ticl_allocator_bump_init(&backing, buf, sizeof(buf));
+
+    TiclAllocResult outer = ticl_alloc(bump, int);
+    ticl_assert_eq(outer.err, TiclAllocError_None, "outer alloc succeeds");
+    size_t checkpoint = backing.used;
+
+    {
+        ticl_bump_scratch_scoped(scratch, &backing);
+        TiclAllocResult inner = ticl_alloc_n(scratch, int, 4);
+        ticl_assert_eq(
+            inner.err, TiclAllocError_None, "scratch alloc succeeds");
+        ticl_assert_gt(
+            backing.used, checkpoint, "scratch advances the backing");
+    }
+
+    ticl_assert_eq(backing.used, checkpoint,
+        "scoped scratch resets automatically at scope exit");
+}
+
+TICL_TEST_CASE(arena_scratch_scoped_macro)
+{
+    TiclAllocatorArena arena;
+    TiclAllocator a = ticl_allocator_arena_init(&arena, 256);
+
+    TiclAllocResult outer = ticl_alloc(a, int);
+    ticl_assert_eq(outer.err, TiclAllocError_None, "outer alloc succeeds");
+    TiclAllocatorArenaNode *checkpoint_node = arena.tail;
+    size_t checkpoint_used = arena.tail->backing_allocator.used;
+
+    {
+        ticl_arena_scratch_scoped(scratch, &arena);
+        // force growth so the scoped reset must also restore the tail
+        TiclAllocResult inner = ticl_alloc_n(scratch, uint8_t, 2000);
+        ticl_assert_eq(
+            inner.err, TiclAllocError_None, "scratch alloc succeeds");
+        ticl_assert_neq(arena.tail, checkpoint_node, "scratch grew the arena");
+    }
+
+    ticl_assert_eq(arena.tail, checkpoint_node,
+        "scoped scratch restores the tail at scope exit");
+    ticl_assert_eq(arena.tail->backing_allocator.used, checkpoint_used,
+        "scoped scratch restores the bump pointer at scope exit");
+
+    ticl_allocator_arena_deinit(&arena);
+}
+
 TICL_TEST_MAIN()
 {
     TICL_RUN_TEST_CASE(libc_alloc_single);
@@ -760,12 +834,15 @@ TICL_TEST_MAIN()
     TICL_RUN_TEST_CASE(bump_scratch_nested);
     TICL_RUN_TEST_CASE(bump_scratch_realloc);
     TICL_RUN_TEST_CASE(bump_scratch_oom);
+    TICL_RUN_TEST_CASE(bump_scratch_scoped_macro);
     TICL_RUN_TEST_CASE(arena_alloc_single);
     TICL_RUN_TEST_CASE(arena_alloc_zero_size);
     TICL_RUN_TEST_CASE(arena_growth);
     TICL_RUN_TEST_CASE(arena_big_alloc);
+    TICL_RUN_TEST_CASE(arena_big_alloc_aligned);
     TICL_RUN_TEST_CASE(arena_realloc);
     TICL_RUN_TEST_CASE(arena_reset);
     TICL_RUN_TEST_CASE(arena_scratch_reset_restores);
     TICL_RUN_TEST_CASE(arena_scratch_nested);
+    TICL_RUN_TEST_CASE(arena_scratch_scoped_macro);
 }

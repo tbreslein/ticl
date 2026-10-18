@@ -167,11 +167,14 @@ ticl_allocator_libc_init(void)
 // >>> BUMP ALLOCATOR
 
 // Simple bump allocator over a caller-provided buffer; the buffer may have
-// any storage duration (static, stack, heap) and any alignment
+// any storage duration (static, stack, heap) and any alignment.
+// Not thread-safe: use one instance per thread.
 typedef struct
 {
     uint8_t *buf;
     size_t cap;
+    // invariant: used <= cap. alloc and realloc only commit after checking,
+    // which is what makes the `cap - offset` subtractions safe
     size_t used;
 } TiclAllocatorBump;
 
@@ -337,8 +340,24 @@ ticl_allocator_bump_scratch_init(
     return (TiclAllocator){.m = &mtab, .self = state};
 }
 
+#if defined(__GNUC__) || defined(__clang__)
+/// Declares a bump scratch allocator named `name` over `backing_ptr`, plus
+/// its state as `name##_state`. The scratch reset runs automatically when
+/// the enclosing scope is left (gcc/clang cleanup attribute; not standard C,
+/// hence opt-in). Must be used at block scope with a trailing semicolon.
+#define ticl_bump_scratch_scoped(name, backing_ptr)                            \
+    TiclAllocatorBumpScratch name##_state                                      \
+        __attribute__((cleanup(ticl_allocator_bump_scratch_reset)));           \
+    TiclAllocator name =                                                       \
+        ticl_allocator_bump_scratch_init(&name##_state, (backing_ptr))
+#endif
+
 // >>> OS ABSTRACTION
 // platform-specific virtual memory operations used by the arena allocator
+#if !defined(_WIN32) && !defined(__unix__) && !defined(__APPLE__)
+#error "ticl's arena allocator requires a Unix-like OS or Windows"
+#endif
+
 #if defined(_WIN32)
 #include <windows.h>
 #else
@@ -371,13 +390,19 @@ ticl_allocator_bump_scratch_init(
 
 [[nodiscard, maybe_unused]] static inline size_t ticl__os_page_size(void)
 {
+    // the page size cannot change while the process runs, so ask the OS once
+    // (a racing second call would just write the same value anyway)
+    static size_t cached = 0;
+    if (cached == 0) {
 #if defined(_WIN32)
-    SYSTEM_INFO info;
-    GetSystemInfo(&info);
-    return info.dwPageSize;
+        SYSTEM_INFO info;
+        GetSystemInfo(&info);
+        cached = info.dwPageSize;
 #else
-    return (size_t)sysconf(_SC_PAGESIZE);
+        cached = (size_t)sysconf(_SC_PAGESIZE);
 #endif
+    }
+    return cached;
 }
 
 // >>> ARENA ALLOCATOR
@@ -391,6 +416,8 @@ ticl_allocator_bump_scratch_init(
 // unmapping them: they stay linked past the tail and growth reuses them
 // before mapping new memory. ticl_allocator_arena_reset and
 // ticl_allocator_arena_deinit do unmap.
+//
+// Not thread-safe: use one instance per thread.
 #ifndef TICL_ARENA_GROWTH_FACTOR
 #define TICL_ARENA_GROWTH_FACTOR 2
 #endif
@@ -460,10 +487,13 @@ typedef struct
         }
     }
 
-    // map a new node; it must be able to fit the allocation
+    // map a new node; it must be able to fit the allocation plus the
+    // worst-case alignment padding (the node header is not aligned to
+    // anything beyond alignof(size_t))
+    size_t min_cap = size + (align - 1) + sizeof(TiclAllocatorArenaNode);
     size_t new_cap = a->tail->backing_allocator.cap * TICL_ARENA_GROWTH_FACTOR;
-    if (new_cap < size + sizeof(TiclAllocatorArenaNode)) {
-        new_cap = size + sizeof(TiclAllocatorArenaNode);
+    if (new_cap < min_cap) {
+        new_cap = min_cap;
     }
     TiclAllocatorArenaNode *new_tail = ticl_allocator_arena_node_init(new_cap);
     if (new_tail == nullptr) {
@@ -664,5 +694,17 @@ ticl_allocator_arena_scratch_init(
 
     return (TiclAllocator){.m = &mtab, .self = state};
 }
+
+#if defined(__GNUC__) || defined(__clang__)
+/// Declares an arena scratch allocator named `name` over `backing_ptr`, plus
+/// its state as `name##_state`. The scratch reset runs automatically when
+/// the enclosing scope is left (gcc/clang cleanup attribute; not standard C,
+/// hence opt-in). Must be used at block scope with a trailing semicolon.
+#define ticl_arena_scratch_scoped(name, backing_ptr)                           \
+    TiclAllocatorArenaScratch name##_state                                     \
+        __attribute__((cleanup(ticl_allocator_arena_scratch_reset)));          \
+    TiclAllocator name =                                                       \
+        ticl_allocator_arena_scratch_init(&name##_state, (backing_ptr))
+#endif
 
 #endif

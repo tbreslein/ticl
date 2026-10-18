@@ -120,6 +120,23 @@ int main(void)
     printf("bump used after scratch reset: %zu\n", state.used);
     printf("outer allocation still alive: %d\n", *y);
 
+    // gcc/clang only: the scoped macro declares the state and handle for you
+    // and runs the mandatory reset automatically when the scope is left, via
+    // a cleanup attribute. the preprocessor removes this section for other
+    // compilers, where the macros are not defined anyway
+#if defined(__GNUC__) || defined(__clang__)
+    {
+        ticl_bump_scratch_scoped(scoped, &state);
+        res = ticl_alloc_n(scoped, int, 4);
+        if (res.err != TiclAllocError_None) {
+            fputs("scoped scratch allocation failed\n", stderr);
+            return 1;
+        }
+        printf("bump used inside scoped scratch: %zu\n", state.used);
+    }
+    printf("bump used after scoped scratch: %zu\n", state.used);
+#endif
+
     // the arena is a bump allocator that grows: it mmaps a new, doubly-sized
     // node whenever the current one runs out. capacity 0 defaults to one
     // memory page
@@ -162,6 +179,22 @@ int main(void)
     // mandatory: reset before using the arena again; z stays valid
     ticl_allocator_arena_scratch_reset(&arena_scratch_state);
     printf("arena allocation still alive: %d\n", *z);
+
+    // same scoped convenience for arena scratches; gcc/clang only
+#if defined(__GNUC__) || defined(__clang__)
+    {
+        ticl_arena_scratch_scoped(scoped_arena, &arena);
+        res = ticl_alloc_n(scoped_arena, int, 4);
+        if (res.err != TiclAllocError_None) {
+            fputs("scoped arena scratch allocation failed\n", stderr);
+            return 1;
+        }
+        printf("arena used inside scoped scratch: %zu\n",
+            arena.tail->backing_allocator.used);
+    }
+    printf("arena used after scoped scratch: %zu\n",
+        arena.tail->backing_allocator.used);
+#endif
 
     // deinit unmaps every node; use reset instead if you want to keep the
     // largest node and reuse the arena

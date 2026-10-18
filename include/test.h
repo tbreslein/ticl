@@ -241,7 +241,7 @@ typedef struct
     int main(void)                                                             \
     {                                                                          \
         __TICL_TEST_CONFIG__ config = {__VA_ARGS__};                           \
-        int use_color;                                                         \
+        int use_color = 0;                                                     \
         printf("color = %d\n", config.color);                                  \
         switch (config.color) {                                                \
         case TiclTestColorAuto: {                                              \
