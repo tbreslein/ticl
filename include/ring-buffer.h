@@ -6,9 +6,12 @@
  */
 
 /* REFERENCES:
- * [cbuffer](https://github.com/willemt/cbuffer)
- * [using black magic to make a fast circular
- * buffer](https://lo.calho.st/posts/black-magic-buffer/) [i've been writing
- * ring buffers wrong all these
- * years](https://www.snellman.net/blog/archive/2016-12-13-ring-buffers/)
+ * cbuffer
+ * https://github.com/willemt/cbuffer
+ *
+ * using black magic to make a fast circular buffer
+ * https://lo.calho.st/posts/black-magic-buffer/
+ *
+ * i've been writing ring buffers wrong all these years
+ * https://www.snellman.net/blog/archive/2016-12-13-ring-buffers/
  */

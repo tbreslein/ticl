@@ -6,5 +6,6 @@
  */
 
 /* REFERENCES:
- * [how easyargs works](https://youtu.be/pZUPBraZAps?si=b_kjC0-177TKWIU1)
+ * how easyargs works
+ * https://youtu.be/pZUPBraZAps?si=b_kjC0-177TKWIU1
  */
