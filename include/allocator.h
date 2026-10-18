@@ -306,7 +306,16 @@ ticl_allocator_bump_scratch_init(
 }
 
 // >>> ARENA ALLOCATOR
-// Growable arena allocator based on the bump allocator
+
+// Growable arena allocator based on the bump allocator. This allocator creates
+// a linked list of instances of its backing allocator. By default, the initial
+// node contains a full memory page of backing memory. The growth factor for
+// each new node is 2.
+typedef struct
+{
+    TiclAllocatorBump *head;
+    TiclAllocatorBump *tail;
+} TiclAllocatorArena;
 
 // >>> ARENA SCRATCH ALLOCATOR
 // Scratch allocator based on an arena allocator
