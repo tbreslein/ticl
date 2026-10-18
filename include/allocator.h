@@ -349,6 +349,8 @@ typedef struct TiclAllocatorArenaNode
 [[nodiscard]] static inline TiclAllocatorArenaNode *
 ticl_allocator_arena_node_init(size_t capacity)
 {
+    // TODO: this only works on macos and linux; needs VirtualAlloc on windows
+    // don't know what to use on openbsd, freebsd and netbsd
     uint8_t *buf = mmap(nullptr, capacity, PROT_READ | PROT_WRITE,
         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 
@@ -432,6 +434,8 @@ static inline void ticl_allocator_arena_free([[maybe_unused]] void *self,
 {
     TiclAllocatorArenaNode *current = self->head;
     while (current->next) {
+        // TODO: this only works on macos and linux; needs VirtualFree on
+        // windows; don't know what to use on openbsd, freebsd and netbsd
         munmap(current, current->backing_allocator.cap);
         current = current->next;
     }
@@ -447,6 +451,7 @@ ticl_allocator_arena_init(TiclAllocatorArena *state, size_t capacity)
     };
 
     if (capacity == 0) {
+        // TODO: don't know which platforms actually support this function
         capacity = getpagesize();
     }
 
