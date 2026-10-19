@@ -7,8 +7,8 @@ Tommy's itty-bitty C library
 | file name                | description                                         |
 | ------------------------ | --------------------------------------------------- |
 | DATA STRUCTURES          |                                                     |
-| [ ] allocator.h          | allocators: bump, bump-arenas, scratch-arenas       |
-| [ ] string.h             | length based strings                                |
+| [x] allocator.h          | allocators: bump, bump-arenas, scratch-arenas       |
+| [x] string.h             | length based strings                                |
 | [ ] dynarray.h           | generic dynamic array                               |
 | [ ] single-linked-list.h | generic single linked list                          |
 | [ ] doubly-linked-list.h | generic doubly linked list                          |
@@ -33,15 +33,15 @@ Tommy's itty-bitty C library
 Requires a C23 compiler. The make targets require gnumake (duh), clang, gcc,
 clang-tidy, and clang-format:
 
-| command             | description                                     |
-| ------------------- | ----------------------------------------------- |
-| `make all`          | test + examples (default target)                |
-| `make test`         | build and run all tests with clang and gcc      |
-| `make examples`     | build and run all examples with clang and gcc   |
-| `make lint`         | run clang-tidy over tests and examples          |
-| `make format-check` | verify clang-format compliance                  |
-| `make format`       | apply clang-format                              |
-| `make clean`        | remove build artifacts                          |
+| command             | description                                   |
+| ------------------- | --------------------------------------------- |
+| `make all`          | test + examples (default target)              |
+| `make test`         | build and run all tests with clang and gcc    |
+| `make examples`     | build and run all examples with clang and gcc |
+| `make lint`         | run clang-tidy over tests and examples        |
+| `make format-check` | verify clang-format compliance                |
+| `make format`       | apply clang-format                            |
+| `make clean`        | remove build artifacts                        |
 
 Every module has a runnable example in `examples/` and tests in `test/`.
 
