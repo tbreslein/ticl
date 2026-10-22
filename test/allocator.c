@@ -109,6 +109,52 @@ TICL_TEST_CASE(libc_realloc_zero_size)
     ticl_free(a, res.ptr);
 }
 
+// libc realloc does not preserve alignment beyond alignof(max_align_t), so
+// the allocator moves memory manually for over-aligned requests; this is the
+// sanity layer for that path (alignof(max_align_t) is 8 on aarch64-darwin,
+// so align=32 always exercises it)
+TICL_TEST_CASE(libc_overaligned_alloc_realloc)
+{
+    TiclAllocator a = ticl_allocator_libc_init();
+    const uint64_t align = 32;
+
+    TiclAllocResult res = a.m->alloc(a.self, 64, align);
+    ticl_assert_eq(res.err, TiclAllocError_None, "over-aligned alloc succeeds");
+    ticl_assert_eq((uintptr_t)res.ptr % align, 0, "alloc is 32-aligned");
+    ticl_assert(
+        ticl_test_all_zero(res.ptr, 64), "over-aligned alloc is zeroed");
+
+    memset(res.ptr, 0xAB, 64);
+
+    TiclAllocResult grown = a.m->realloc(a.self, res.ptr, 64, 256, align);
+    ticl_assert_eq(
+        grown.err, TiclAllocError_None, "over-aligned grow succeeds");
+    ticl_assert_eq((uintptr_t)grown.ptr % align, 0, "grow stays 32-aligned");
+    const uint8_t *p = grown.ptr;
+    int ok = 1;
+    for (int i = 0; i < 64; i++) {
+        ok = ok && p[i] == 0xAB;
+    }
+    ticl_assert(ok, "grow preserves old contents");
+
+    TiclAllocResult shrunk = a.m->realloc(a.self, grown.ptr, 256, 16, align);
+    ticl_assert_eq(
+        shrunk.err, TiclAllocError_None, "over-aligned shrink succeeds");
+    ticl_assert_eq((uintptr_t)shrunk.ptr % align, 0, "shrink stays 32-aligned");
+    p = shrunk.ptr;
+    ok = 1;
+    for (int i = 0; i < 16; i++) {
+        ok = ok && p[i] == 0xAB;
+    }
+    ticl_assert(ok, "shrink preserves contents prefix");
+
+    TiclAllocResult zeroed = a.m->realloc(a.self, shrunk.ptr, 16, 0, align);
+    ticl_assert_eq(zeroed.err, TiclAllocError_Overflow, "realloc to 0 errors");
+    ticl_assert_eq(zeroed.ptr, shrunk.ptr, "original ptr preserved on error");
+
+    a.m->free(a.self, shrunk.ptr, 16, align);
+}
+
 TICL_TEST_CASE(libc_alloc_zeroed)
 {
     TiclAllocator a = ticl_allocator_libc_init();
@@ -938,6 +984,7 @@ TICL_TEST_MAIN()
     TICL_RUN_TEST_CASE(libc_alloc_n_overflow);
     TICL_RUN_TEST_CASE(libc_realloc_grow);
     TICL_RUN_TEST_CASE(libc_realloc_zero_size);
+    TICL_RUN_TEST_CASE(libc_overaligned_alloc_realloc);
     TICL_RUN_TEST_CASE(libc_alloc_zeroed);
     TICL_RUN_TEST_CASE(bump_alloc_single);
     TICL_RUN_TEST_CASE(bump_alloc_array);

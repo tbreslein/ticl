@@ -1,2 +1,11 @@
 CompileFlags:
   Add: [-std=c23, -Wall, -Wextra, -x, c]
+---
+# dynarray.h is a template header that requires TICL_ARRAY_T to be defined by
+# the including TU; give clangd a dummy type so it can parse the header alone.
+# The -Wno flags silence the dummy instantiation's artifacts: unimplemented
+# stub bodies and functions nothing in the header itself calls.
+If:
+  PathMatch: include/dynarray\.h
+CompileFlags:
+  Add: [-DTICL_ARRAY_T=int, -Wno-unused-parameter, -Wno-unused-function, -Wno-return-type]

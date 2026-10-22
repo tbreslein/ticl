@@ -55,10 +55,10 @@ typedef struct
 
 struct __TiclAllocatorInterface
 {
-    TiclAllocResult (*alloc)(void *self, size_t size, size_t align);
-    TiclAllocResult (*realloc)(
-        void *self, void *ptr, size_t old_size, size_t new_size, size_t align);
-    void (*free)(void *self, void *ptr, size_t size, size_t align);
+    TiclAllocResult (*alloc)(void *self, uint64_t size, uint64_t align);
+    TiclAllocResult (*realloc)(void *self, void *ptr, uint64_t old_size,
+        uint64_t new_size, uint64_t align);
+    void (*free)(void *self, void *ptr, uint64_t size, uint64_t align);
 };
 
 typedef struct
@@ -67,9 +67,12 @@ typedef struct
     void *self;
 } TiclAllocator;
 
-[[maybe_unused]] static inline size_t ticl_calc_size(size_t size, size_t count)
+/// Calculate the effective size for `count` items of size `size` while
+/// accounting for size limits.
+[[maybe_unused]] static inline uint64_t ticl_calc_size(
+    uint64_t size, uint64_t count)
 {
-    if (count > 0 && size > SIZE_MAX / count) {
+    if (count > 0 && size > UINT64_MAX / count) {
         return 0;
     }
     return size * count;
@@ -81,6 +84,8 @@ typedef struct
 /// Allocates n zero-initialized items of type T, and returns a TiclAllocResult
 #define ticl_alloc_n(a, T, n)                                                  \
     ((a).m->alloc((a).self, ticl_calc_size(sizeof(T), (n)), alignof(T)))
+
+#define ticl_alloc_bytes(a, size) ((a).m->alloc((a).self, (size), 2))
 
 /// Free an item allocated with ticl_alloc. Note that bump and arena
 /// allocators implement free as a no-op: their memory is reclaimed all at
@@ -99,44 +104,69 @@ typedef struct
 #ifndef TICL_ALLOCATOR_NO_LIBC
 // for when you just want to run malloc and free under the hood
 [[nodiscard]] static inline TiclAllocResult ticl_allocator_libc_alloc(
-    [[maybe_unused]] void *self, size_t size, [[maybe_unused]] size_t align)
+    [[maybe_unused]] void *self, uint64_t size, [[maybe_unused]] uint64_t align)
 {
+    TiclAllocResult res = {nullptr, TiclAllocError_None};
+
     if (size == 0) {
-        return (TiclAllocResult){nullptr, TiclAllocError_Overflow};
+        res.err = TiclAllocError_Overflow;
+    } else if (align > alignof(max_align_t)) {
+        // aligned_alloc wants the size of the allocation to be rounded up to
+        // the alignment
+        size_t rounded_size = (size + align - 1) & ~(align - 1);
+        res.ptr = aligned_alloc(align, rounded_size);
+        if (res.ptr) {
+            // aligned_alloc doesn't garantuee zeroed memory
+            memset(res.ptr, 0, size);
+        } else {
+            res.err = TiclAllocError_OOM;
+        }
+    } else {
+        res.ptr = calloc(1, size);
+        if (!res.ptr) {
+            res.err = TiclAllocError_OOM;
+        }
     }
 
-    void *ptr = calloc(1, size);
-    if (!ptr) {
-        return (TiclAllocResult){nullptr, TiclAllocError_OOM};
-    }
-
-    return (TiclAllocResult){ptr, TiclAllocError_None};
+    return res;
 }
 
 [[nodiscard]] static inline TiclAllocResult ticl_allocator_libc_realloc(
-    [[maybe_unused]] void *self, void *ptr, [[maybe_unused]] size_t old_size,
-    size_t new_size, [[maybe_unused]] size_t align)
+    void *self, void *ptr, uint64_t old_size, uint64_t new_size, uint64_t align)
 {
     if (new_size == 0) {
         return (TiclAllocResult){ptr, TiclAllocError_Overflow};
     }
 
-    void *new_ptr = realloc(ptr, new_size);
-    if (!new_ptr) {
-        return (TiclAllocResult){ptr, TiclAllocError_OOM};
+    if (align > alignof(max_align_t)) {
+        // realloc does not preserve over-alignment, so move manually
+        TiclAllocResult res = ticl_allocator_libc_alloc(self, new_size, align);
+        if (res.err != TiclAllocError_None) {
+            return (TiclAllocResult){ptr, res.err};
+        }
+        if (ptr != nullptr) {
+            memcpy(res.ptr, ptr, old_size < new_size ? old_size : new_size);
+            free(ptr);
+        }
+        return res;
     }
 
+    void *new_ptr = realloc(ptr, new_size);
+    if (new_ptr == nullptr) {
+        return (TiclAllocResult){ptr, TiclAllocError_OOM};
+    }
     return (TiclAllocResult){new_ptr, TiclAllocError_None};
 }
 
 static inline void ticl_allocator_libc_free([[maybe_unused]] void *self,
-    void *ptr, [[maybe_unused]] size_t size, [[maybe_unused]] size_t align)
+    void *ptr, [[maybe_unused]] uint64_t size, [[maybe_unused]] uint64_t align)
 {
     free(ptr);
 }
 
 [[nodiscard, maybe_unused]] static inline TiclAllocator
 ticl_allocator_libc_init(void)
+// pi-lens-ignore: c-no-malloc-free
 {
     static const struct __TiclAllocatorInterface mtab = {
         .alloc = ticl_allocator_libc_alloc,
@@ -156,17 +186,17 @@ ticl_allocator_libc_init(void)
 typedef struct
 {
     uint8_t *buf;
-    size_t cap;
+    uint64_t cap;
     // invariant: used <= cap. alloc and realloc only commit after checking,
     // which is what makes the `cap - offset` subtractions safe
-    size_t used;
+    uint64_t used;
     // invariant: all bytes in [buf + used, buf + cap) are zero, so alloc
     // never zeroes. Maintained by init, reset and realloc; if you touch
     // those, keep this true
 } TiclAllocatorBump;
 
 [[nodiscard]] static inline TiclAllocResult ticl_allocator_bump_alloc(
-    void *self, size_t size, size_t align)
+    void *self, uint64_t size, uint64_t align)
 {
     if (size == 0) {
         return (TiclAllocResult){nullptr, TiclAllocError_Overflow};
@@ -178,7 +208,7 @@ typedef struct
     // that are not themselves aligned
     uintptr_t start =
         ((uintptr_t)(a->buf + a->used) + align - 1) & ~(uintptr_t)(align - 1);
-    size_t offset = (size_t)(start - (uintptr_t)a->buf);
+    uint64_t offset = (uint64_t)(start - (uintptr_t)a->buf);
     if (offset > a->cap || size > a->cap - offset) {
         return (TiclAllocResult){nullptr, TiclAllocError_OOM};
     }
@@ -188,7 +218,7 @@ typedef struct
 }
 
 [[nodiscard]] static inline TiclAllocResult ticl_allocator_bump_realloc(
-    void *self, void *ptr, size_t old_size, size_t new_size, size_t align)
+    void *self, void *ptr, uint64_t old_size, uint64_t new_size, uint64_t align)
 {
     if (new_size == 0) {
         return (TiclAllocResult){ptr, TiclAllocError_Overflow};
@@ -203,7 +233,7 @@ typedef struct
     // in case the last allocation was for the same memory chunk, we can reuse
     // it and just grow or shrink it in place
     if ((uint8_t *)ptr + old_size == a->buf + a->used) {
-        size_t start = a->used - old_size;
+        uint64_t start = a->used - old_size;
         if (new_size > a->cap - start) {
             return (TiclAllocResult){nullptr, TiclAllocError_OOM};
         }
@@ -224,8 +254,8 @@ typedef struct
 }
 
 static inline void ticl_allocator_bump_free([[maybe_unused]] void *self,
-    [[maybe_unused]] void *ptr, [[maybe_unused]] size_t size,
-    [[maybe_unused]] size_t align)
+    [[maybe_unused]] void *ptr, [[maybe_unused]] uint64_t size,
+    [[maybe_unused]] uint64_t align)
 {
     // NO OP
 }
@@ -242,7 +272,7 @@ static inline void ticl_allocator_bump_free([[maybe_unused]] void *self,
 
 [[nodiscard, maybe_unused]] static inline TiclAllocator
 ticl_allocator_bump_init(
-    TiclAllocatorBump *state, uint8_t *buf, size_t capacity)
+    TiclAllocatorBump *state, uint8_t *buf, uint64_t capacity)
 {
     static const struct __TiclAllocatorInterface mtab = {
         .alloc = ticl_allocator_bump_alloc,
@@ -284,18 +314,18 @@ ticl_allocator_bump_init(
 typedef struct
 {
     TiclAllocatorBump *backing_allocator;
-    size_t checkpoint_used;
+    uint64_t checkpoint_used;
 } TiclAllocatorBumpScratch;
 
 [[nodiscard]] static inline TiclAllocResult ticl_allocator_bump_scratch_alloc(
-    void *self, size_t size, size_t align)
+    void *self, uint64_t size, uint64_t align)
 {
     TiclAllocatorBumpScratch *a = (TiclAllocatorBumpScratch *)self;
     return ticl_allocator_bump_alloc(a->backing_allocator, size, align);
 }
 
 [[nodiscard]] static inline TiclAllocResult ticl_allocator_bump_scratch_realloc(
-    void *self, void *ptr, size_t old_size, size_t new_size, size_t align)
+    void *self, void *ptr, uint64_t old_size, uint64_t new_size, uint64_t align)
 {
     TiclAllocatorBumpScratch *a = (TiclAllocatorBumpScratch *)self;
     return ticl_allocator_bump_realloc(
@@ -303,8 +333,8 @@ typedef struct
 }
 
 static inline void ticl_allocator_bump_scratch_free([[maybe_unused]] void *self,
-    [[maybe_unused]] void *ptr, [[maybe_unused]] size_t size,
-    [[maybe_unused]] size_t align)
+    [[maybe_unused]] void *ptr, [[maybe_unused]] uint64_t size,
+    [[maybe_unused]] uint64_t align)
 {
     // NO OP
 }
@@ -368,7 +398,7 @@ ticl_allocator_bump_scratch_init(
 #include <unistd.h>
 #endif
 
-[[nodiscard, maybe_unused]] static inline void *ticl__os_mem_map(size_t size)
+[[nodiscard, maybe_unused]] static inline void *ticl__os_mem_map(uint64_t size)
 {
 #if defined(_WIN32)
     return VirtualAlloc(
@@ -381,7 +411,7 @@ ticl_allocator_bump_scratch_init(
 }
 
 [[maybe_unused]] static inline void ticl__os_mem_unmap(
-    void *ptr, [[maybe_unused]] size_t size)
+    void *ptr, [[maybe_unused]] uint64_t size)
 {
 #if defined(_WIN32)
     // VirtualFree releases the whole region; size is ignored
@@ -391,18 +421,18 @@ ticl_allocator_bump_scratch_init(
 #endif
 }
 
-[[nodiscard, maybe_unused]] static inline size_t ticl__os_page_size(void)
+[[nodiscard, maybe_unused]] static inline uint64_t ticl__os_page_size(void)
 {
     // the page size cannot change while the process runs, so ask the OS once
     // (a racing second call would just write the same value anyway)
-    static size_t cached = 0;
+    static uint64_t cached = 0;
     if (cached == 0) {
 #if defined(_WIN32)
         SYSTEM_INFO info;
         GetSystemInfo(&info);
         cached = info.dwPageSize;
 #else
-        cached = (size_t)sysconf(_SC_PAGESIZE);
+        cached = (uint64_t)sysconf(_SC_PAGESIZE);
 #endif
     }
     return cached;
@@ -430,11 +460,11 @@ typedef struct TiclAllocatorArenaNode
     TiclAllocatorBump backing_allocator;
     struct TiclAllocatorArenaNode *next;
     // total size of the underlying OS mapping, header included
-    size_t mapped_size;
+    uint64_t mapped_size;
 } TiclAllocatorArenaNode;
 
 [[nodiscard]] static inline TiclAllocatorArenaNode *
-ticl_allocator_arena_node_init(size_t capacity)
+ticl_allocator_arena_node_init(uint64_t capacity)
 {
     uint8_t *buf = ticl__os_mem_map(capacity);
     if (buf == nullptr) {
@@ -478,7 +508,7 @@ typedef struct
 // allocates size bytes from the tail; on OOM, advances the tail through
 // nodes retained by scratch resets before mapping a new one
 [[nodiscard]] static inline TiclAllocResult ticl_allocator_arena_alloc_grow(
-    TiclAllocatorArena *a, size_t size, size_t align)
+    TiclAllocatorArena *a, uint64_t size, uint64_t align)
 {
     // reuse retained nodes (kept linked past the tail by scratch resets)
     // before mapping new memory
@@ -497,9 +527,10 @@ typedef struct
 
     // map a new node; it must be able to fit the allocation plus the
     // worst-case alignment padding (the node header is not aligned to
-    // anything beyond alignof(size_t))
-    size_t min_cap = size + (align - 1) + sizeof(TiclAllocatorArenaNode);
-    size_t new_cap = a->tail->backing_allocator.cap * TICL_ARENA_GROWTH_FACTOR;
+    // anything beyond alignof(uint64_t))
+    uint64_t min_cap = size + (align - 1) + sizeof(TiclAllocatorArenaNode);
+    uint64_t new_cap =
+        a->tail->backing_allocator.cap * TICL_ARENA_GROWTH_FACTOR;
     if (new_cap < min_cap) {
         new_cap = min_cap;
     }
@@ -514,7 +545,7 @@ typedef struct
 }
 
 [[nodiscard]] static inline TiclAllocResult ticl_allocator_arena_alloc(
-    void *self, size_t size, size_t align)
+    void *self, uint64_t size, uint64_t align)
 {
     TiclAllocatorArena *a = (TiclAllocatorArena *)self;
     if (a->tail == nullptr) {
@@ -532,7 +563,7 @@ typedef struct
 }
 
 [[nodiscard]] static inline TiclAllocResult ticl_allocator_arena_realloc(
-    void *self, void *ptr, size_t old_size, size_t new_size, size_t align)
+    void *self, void *ptr, uint64_t old_size, uint64_t new_size, uint64_t align)
 {
     TiclAllocatorArena *a = (TiclAllocatorArena *)self;
     if (a->tail == nullptr) {
@@ -558,8 +589,8 @@ typedef struct
 }
 
 static inline void ticl_allocator_arena_free([[maybe_unused]] void *self,
-    [[maybe_unused]] void *ptr, [[maybe_unused]] size_t size,
-    [[maybe_unused]] size_t align)
+    [[maybe_unused]] void *ptr, [[maybe_unused]] uint64_t size,
+    [[maybe_unused]] uint64_t align)
 {
     // NO OP
 }
@@ -607,7 +638,7 @@ static inline void ticl_allocator_arena_free([[maybe_unused]] void *self,
 }
 
 [[nodiscard, maybe_unused]] static inline TiclAllocator
-ticl_allocator_arena_init(TiclAllocatorArena *state, size_t capacity)
+ticl_allocator_arena_init(TiclAllocatorArena *state, uint64_t capacity)
 {
     static const struct __TiclAllocatorInterface mtab = {
         .alloc = ticl_allocator_arena_alloc,
@@ -647,11 +678,11 @@ typedef struct
 {
     TiclAllocatorArena *backing_allocator;
     TiclAllocatorArenaNode *checkpoint_node;
-    size_t checkpoint_used;
+    uint64_t checkpoint_used;
 } TiclAllocatorArenaScratch;
 
 [[nodiscard]] static inline TiclAllocResult ticl_allocator_arena_scratch_alloc(
-    void *self, size_t size, size_t align)
+    void *self, uint64_t size, uint64_t align)
 {
     TiclAllocatorArenaScratch *a = (TiclAllocatorArenaScratch *)self;
     return ticl_allocator_arena_alloc(a->backing_allocator, size, align);
@@ -659,7 +690,7 @@ typedef struct
 
 [[nodiscard]] static inline TiclAllocResult
 ticl_allocator_arena_scratch_realloc(
-    void *self, void *ptr, size_t old_size, size_t new_size, size_t align)
+    void *self, void *ptr, uint64_t old_size, uint64_t new_size, uint64_t align)
 {
     TiclAllocatorArenaScratch *a = (TiclAllocatorArenaScratch *)self;
     return ticl_allocator_arena_realloc(
@@ -668,7 +699,7 @@ ticl_allocator_arena_scratch_realloc(
 
 static inline void ticl_allocator_arena_scratch_free(
     [[maybe_unused]] void *self, [[maybe_unused]] void *ptr,
-    [[maybe_unused]] size_t size, [[maybe_unused]] size_t align)
+    [[maybe_unused]] uint64_t size, [[maybe_unused]] uint64_t align)
 {
     // NO OP
 }

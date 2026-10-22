@@ -2,6 +2,9 @@
 
 Tommy's itty-bitty C library
 
+Targets 64-bit systems only: sizes, lengths and capacities are fixed-width
+(`uint64_t`) throughout, not `size_t`.
+
 ## modules
 
 | file name                | description                                         |

@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
+#define TICL_ARRAY_T int
 #include "../include/dynarray.h"
 #include <stdio.h>
 
