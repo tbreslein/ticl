@@ -71,6 +71,38 @@ typedef struct
 #define TICL_ARRAY_COMB1(pre, word) TICL_ARRAY_COMB2(pre, word)
 #define TICL_ARRAY_COMB2(pre, word) pre##word
 
+static inline uint8_t *_ticl_array_set_header_and_array(
+    uint8_t *base_ptr, uint64_t offset, uint64_t len, uint64_t cap)
+{
+    TiclArrayHeader *header =
+        (TiclArrayHeader *)(base_ptr + offset - sizeof(TiclArrayHeader));
+    header->len = len;
+    header->cap = cap;
+    return base_ptr + offset;
+}
+
+// the [pad][header][items] layout shared by init and ensure_capacity_exact.
+// the padding sits in front of the header, so the header always ends up
+// immediately before the items and ticl_array_header keeps working
+typedef struct
+{
+    // where the items start, relative to the base pointer of the allocation
+    uint64_t offset;
+    // the alignment to request from the allocator
+    uint64_t align;
+} TiclArrayLayout;
+
+static inline TiclArrayLayout _ticl_array_layout(uint64_t type_align)
+{
+    TiclArrayLayout layout;
+    layout.offset = type_align > sizeof(TiclArrayHeader)
+                        ? type_align
+                        : sizeof(TiclArrayHeader);
+    layout.align =
+        type_align > alignof(uint64_t) ? type_align : alignof(uint64_t);
+    return layout;
+}
+
 // this endif is intentional here. this is a template header, so the point is
 // including it multiple times for different types.
 #endif
@@ -150,30 +182,21 @@ TiclAllocResult TICL_ARRAY_init(
         return (TiclAllocResult){nullptr, TiclAllocError_Overflow};
     }
 
-    // offset for the actual array items from the base pointer. in case the
-    // alignment for the item type is bigger then 16 bytes (like for simd
-    // types), we need to make sure that neither those array items nor the array
-    // header are underaligned, and we achieve that by adding padding in front
-    // of the whole thing:
-    // [pad][header][array]
-    uint64_t offset = alignof(TICL_ARRAY_T) > sizeof(TiclArrayHeader)
-                          ? alignof(TICL_ARRAY_T)
-                          : sizeof(TiclArrayHeader);
+    // offset/align of the [pad][header][items] layout; the padding sits in
+    // front of the header for over-aligned item types (see _ticl_array_layout)
+    TiclArrayLayout layout = _ticl_array_layout(alignof(TICL_ARRAY_T));
 
     uint64_t items_size = ticl_calc_size(sizeof(TICL_ARRAY_T), cap);
 
-    if ((cap > 0 && items_size == 0) || items_size > UINT64_MAX - offset) {
+    if ((cap > 0 && items_size == 0) ||
+        items_size > UINT64_MAX - layout.offset) {
         return (TiclAllocResult){nullptr, TiclAllocError_Overflow};
     }
 
     // ticl_alloc_bytes aligns to 2, which is too weak for the uint64_t header
     // and for most element types, so call the allocator directly
-    uint64_t align = alignof(TICL_ARRAY_T) > alignof(uint64_t)
-                         ? alignof(TICL_ARRAY_T)
-                         : alignof(uint64_t);
-
-    TiclAllocResult res =
-        allocator.m->alloc(allocator.self, items_size + offset, align);
+    TiclAllocResult res = allocator.m->alloc(
+        allocator.self, items_size + layout.offset, layout.align);
 
     if (res.err != TiclAllocError_None) {
         return res;
@@ -182,15 +205,8 @@ TiclAllocResult TICL_ARRAY_init(
     // calculate the header placement by starting from the base pointer, adding
     // the offset to where the actual array will start, and subtracting the size
     // of the header.
-    // NOTE: this computation of the header and and array pointers will also
-    // need to be done for when we realloc; possibly just for ensure_capacity,
-    // but maybe for push as well. i should probably put this into a function
-    // then.
-    TiclArrayHeader *header = (TiclArrayHeader *)((uint8_t *)res.ptr + offset -
-                                                  sizeof(TiclArrayHeader));
-    *a = (TICL_ARRAY_T *)((uint8_t *)res.ptr + offset);
-    header->len = len;
-    header->cap = cap;
+    *a = (TICL_ARRAY_T *)_ticl_array_set_header_and_array(
+        (uint8_t *)res.ptr, layout.offset, len, cap);
     return (TiclAllocResult){*a, TiclAllocError_None};
 }
 
@@ -205,25 +221,98 @@ void TICL_ARRAY_clear_zeroed(TICL_ARRAY_T *a)
 }
 
 TICL_ARRAY_LINKAGE
-TiclAllocResult TICL_ARRAY_ensure_capacity(
-    TICL_ARRAY_T **a, uint64_t min_capacity, TiclAllocator allocator)
-{ // TODO
-  // if the current capacity isn't sufficient, grow the array by a multiple of
-  // the growth factor until it fits.
-}
-
-TICL_ARRAY_LINKAGE
 TiclAllocResult TICL_ARRAY_ensure_capacity_exact(
     TICL_ARRAY_T **a, uint64_t capacity, TiclAllocator allocator)
 {
-    // TODO
+    if (*a == nullptr) {
+        return (TiclAllocResult){*a, TiclAllocError_Overflow};
+    }
+
+    TiclArrayHeader *header = ticl_array_header(*a);
+    if (capacity <= header->cap) {
+        // never shrinks; shrinking would be a separate operation
+        return (TiclAllocResult){*a, TiclAllocError_None};
+    }
+
+    // the layout must match init
+    TiclArrayLayout layout = _ticl_array_layout(alignof(TICL_ARRAY_T));
+    uint64_t items_size = ticl_calc_size(sizeof(TICL_ARRAY_T), capacity);
+    if (items_size == 0 || items_size > UINT64_MAX - layout.offset) {
+        return (TiclAllocResult){*a, TiclAllocError_Overflow};
+    }
+
+    // the len must be saved before the realloc since the header may move
+    uint64_t len = header->len;
+
+    // realloc the whole allocation starting from its base pointer, which
+    // lives (layout.offset - sizeof(TiclArrayHeader)) bytes in front of the
+    // header
+    uint8_t *base =
+        (uint8_t *)header - (layout.offset - sizeof(TiclArrayHeader));
+    uint64_t old_size = header->cap * sizeof(TICL_ARRAY_T) + layout.offset;
+    TiclAllocResult res = allocator.m->realloc(allocator.self, base, old_size,
+        items_size + layout.offset, layout.align);
+
+    if (res.err != TiclAllocError_None) {
+        return (TiclAllocResult){*a, res.err};
+    }
+
+    *a = (TICL_ARRAY_T *)_ticl_array_set_header_and_array(
+        (uint8_t *)res.ptr, layout.offset, len, capacity);
+    return (TiclAllocResult){*a, TiclAllocError_None};
+}
+
+TICL_ARRAY_LINKAGE
+TiclAllocResult TICL_ARRAY_ensure_capacity(
+    TICL_ARRAY_T **a, uint64_t min_capacity, TiclAllocator allocator)
+{
+    if (*a == nullptr) {
+        return (TiclAllocResult){*a, TiclAllocError_Overflow};
+    }
+
+    uint64_t current_cap = ticl_array_cap(*a);
+    if (current_cap < min_capacity) {
+        // grow geometrically from the current capacity, but at least up to
+        // the requested minimum
+        uint64_t new_cap = min_capacity;
+        if (current_cap <= UINT64_MAX / 2 && current_cap * 2 > new_cap) {
+            new_cap = current_cap * 2;
+        }
+        TiclAllocResult res =
+            TICL_ARRAY_ensure_capacity_exact(a, new_cap, allocator);
+
+        if (res.err != TiclAllocError_None) {
+            return res;
+        }
+    }
+
+    return (TiclAllocResult){*a, TiclAllocError_None};
 }
 
 TICL_ARRAY_LINKAGE
 TiclAllocResult TICL_ARRAY_push_back(
     TICL_ARRAY_T **a, TICL_ARRAY_T item, TiclAllocator allocator)
 {
-    // TODO
+    if (*a == nullptr) {
+        return (TiclAllocResult){*a, TiclAllocError_Overflow};
+    }
+
+    TiclArrayHeader *header = ticl_array_header(*a);
+    if (header->len >= header->cap) {
+        // double the capacity, but start at 1 for empty arrays
+        uint64_t new_cap = header->cap > 0 ? header->cap * 2 : 1;
+        TiclAllocResult res =
+            TICL_ARRAY_ensure_capacity_exact(a, new_cap, allocator);
+        if (res.err != TiclAllocError_None) {
+            return res;
+        }
+        // since a has been reallocated, the header probably moved as well.
+        header = ticl_array_header(*a);
+    }
+
+    (*a)[header->len] = item;
+    header->len += 1;
+    return (TiclAllocResult){*a, TiclAllocError_None};
 }
 
 TICL_ARRAY_LINKAGE
