@@ -5,58 +5,39 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-/* REFERENCES:
- * interfaces in C:
- * https://terramorpha.github.io/doing-encapsulation-in-c.html
- *
- * ryan fluery - untangling lifetimes:
- * https://www.rfleury.com/p/untangling-lifetimes-the-arena-allocator
- *
- * magicalbat - i hate malloc and free:
- * https://youtu.be/jgiMagdjA1s?si=uxtKGn8coIbk1nNW
- *
- * magicalbat: whats better than one arena:
- * https://youtu.be/xuODcuVR_ZE?si=o-gUHfinAdjiCaeX
- *
- * reddit: Implemented a simple Arena allocator:
- * https://www.reddit.com/r/cprogramming/comments/1pk0cu2/new_to_c_my_first_c_project_implemented_a_simple/?utm_source=share&utm_medium=mweb3x&utm_name=mweb3xcss&utm_term=1
- *
- * ginger bill: memory allocation strategies
- * https://www.gingerbill.org/series/memory-allocation-strategies/
- *
- * antonz: allocators
- * https://antonz.org/allocators/
- *
- * antonz: interfaces in C
- * https://antonz.org/interfaces-in-c/
- *
- * libcaffeine
- * https://codeberg.org/SMicucci/libcaffeine
- *
- * sorber: getting memory using mmap
- * https://youtu.be/XV5sRaSVtXQ?si=sGrvhyWvJ1u_2nCx
- *
- * sorber: map files into memory
- * https://youtu.be/m7E9piHcfr4?si=mPusmfMLbgLtoPuh
- *
- * sorber: shared memory using mmap
- * https://youtu.be/rPV6b8BUwxM?si=p5I0b0PFzbtnLs-1
- *
- * presentation on "understanding mmap"
- * https://youtu.be/8hVLcyBkSXY?si=bIsC7S6-zCVZF_Qz
- */
-
 #ifndef TICL_ALLOCATOR_H
 #define TICL_ALLOCATOR_H
+
+/* USAGE:
+ * All allocators share the TiclAllocator interface (a vtable plus state
+ * pointer); call sites use the ticl_alloc / ticl_alloc_n / ticl_free macros
+ * and never see the concrete type:
+ *
+ *   TiclAllocatorArena arena_state;
+ *   TiclAllocator a = ticl_allocator_arena_init(&arena_state, 0);
+ *   TiclAllocResult r = ticl_alloc(a, MyStruct);
+ *   if (r.err != TiclAllocError_None) { ... }
+ *   MyStruct *s = r.ptr;
+ *
+ * Available allocators: libc (malloc/free), bump (caller-provided buffer),
+ * bump scratch, arena (growable, via mmap/VirtualAlloc), arena scratch.
+ *
+ * All allocations are zero-initialized. Bump and arena keep their unused
+ * span zeroed (fresh OS mappings are already zero, init and resets memset)
+ * instead of zeroing per allocation, so a reset pays one memset over the
+ * reclaimed span.
+ *
+ * Configuration: define any of these before including this header to leave
+ * sections out. The arena is built on the bump allocator, so excluding bump
+ * excludes the arena too:
+ *   TICL_ALLOCATOR_NO_LIBC   - libc allocator
+ *   TICL_ALLOCATOR_NO_BUMP   - bump allocator and bump scratch
+ *   TICL_ALLOCATOR_NO_ARENA  - arena allocator, arena scratch, OS layer
+ */
 
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
-
-// TODO: make it configurable which allocators to include and then only include
-// what we actually need
-
-// needed for allocators that use memcpy and/or memmove
 #include <string.h>
 
 typedef enum
@@ -94,10 +75,10 @@ typedef struct
     return size * count;
 }
 
-/// Allocates an item of type T, and returns a TiclAllocResult
+/// Allocates a zero-initialized item of type T, and returns a TiclAllocResult
 #define ticl_alloc(a, T) ((a).m->alloc((a).self, sizeof(T), alignof(T)))
 
-/// Allocates n items of type T, and returns a TiclAllocResult
+/// Allocates n zero-initialized items of type T, and returns a TiclAllocResult
 #define ticl_alloc_n(a, T, n)                                                  \
     ((a).m->alloc((a).self, ticl_calc_size(sizeof(T), (n)), alignof(T)))
 
@@ -115,6 +96,7 @@ typedef struct
         alignof(typeof(*(ptr)))))
 
 // >>> LIBC-ALLOCATOR
+#ifndef TICL_ALLOCATOR_NO_LIBC
 // for when you just want to run malloc and free under the hood
 [[nodiscard]] static inline TiclAllocResult ticl_allocator_libc_alloc(
     [[maybe_unused]] void *self, size_t size, [[maybe_unused]] size_t align)
@@ -123,7 +105,7 @@ typedef struct
         return (TiclAllocResult){nullptr, TiclAllocError_Overflow};
     }
 
-    void *ptr = malloc(size);
+    void *ptr = calloc(1, size);
     if (!ptr) {
         return (TiclAllocResult){nullptr, TiclAllocError_OOM};
     }
@@ -163,8 +145,10 @@ ticl_allocator_libc_init(void)
     };
     return (TiclAllocator){.m = &mtab, .self = nullptr};
 }
+#endif // TICL_ALLOCATOR_NO_LIBC
 
 // >>> BUMP ALLOCATOR
+#ifndef TICL_ALLOCATOR_NO_BUMP
 
 // Simple bump allocator over a caller-provided buffer; the buffer may have
 // any storage duration (static, stack, heap) and any alignment.
@@ -176,6 +160,9 @@ typedef struct
     // invariant: used <= cap. alloc and realloc only commit after checking,
     // which is what makes the `cap - offset` subtractions safe
     size_t used;
+    // invariant: all bytes in [buf + used, buf + cap) are zero, so alloc
+    // never zeroes. Maintained by init, reset and realloc; if you touch
+    // those, keep this true
 } TiclAllocatorBump;
 
 [[nodiscard]] static inline TiclAllocResult ticl_allocator_bump_alloc(
@@ -220,6 +207,10 @@ typedef struct
         if (new_size > a->cap - start) {
             return (TiclAllocResult){nullptr, TiclAllocError_OOM};
         }
+        // on shrink, re-zero the released tail to keep the zero invariant
+        if (new_size < old_size) {
+            memset(a->buf + start + new_size, 0, old_size - new_size);
+        }
         a->used = start + new_size;
         return (TiclAllocResult){ptr, TiclAllocError_None};
     }
@@ -244,6 +235,8 @@ static inline void ticl_allocator_bump_free([[maybe_unused]] void *self,
 [[maybe_unused]] static inline void ticl_allocator_bump_reset(
     TiclAllocatorBump *self)
 {
+    // re-zero the reclaimed span; alloc relies on [used, cap) being zero
+    memset(self->buf, 0, self->used);
     self->used = 0;
 }
 
@@ -260,6 +253,10 @@ ticl_allocator_bump_init(
     state->buf = buf;
     state->cap = capacity;
     state->used = 0;
+    // caller-provided buffers are dirty; establish the zero invariant once
+    if (capacity > 0) {
+        memset(buf, 0, capacity);
+    }
 
     return (TiclAllocator){.m = &mtab, .self = state};
 }
@@ -318,7 +315,10 @@ static inline void ticl_allocator_bump_scratch_free([[maybe_unused]] void *self,
 [[maybe_unused]] static inline void ticl_allocator_bump_scratch_reset(
     TiclAllocatorBumpScratch *self)
 {
-    self->backing_allocator->used = self->checkpoint_used;
+    TiclAllocatorBump *b = self->backing_allocator;
+    // re-zero only the span the scratch consumed
+    memset(b->buf + self->checkpoint_used, 0, b->used - self->checkpoint_used);
+    b->used = self->checkpoint_used;
 }
 
 /// Creates a scratch allocator over `backing_allocator`, checkpointing its
@@ -351,8 +351,11 @@ ticl_allocator_bump_scratch_init(
     TiclAllocator name =                                                       \
         ticl_allocator_bump_scratch_init(&name##_state, (backing_ptr))
 #endif
+#endif // TICL_ALLOCATOR_NO_BUMP
 
 // >>> OS ABSTRACTION
+// the arena is built on the bump allocator, so both must be included
+#if !defined(TICL_ALLOCATOR_NO_ARENA) && !defined(TICL_ALLOCATOR_NO_BUMP)
 // platform-specific virtual memory operations used by the arena allocator
 #if !defined(_WIN32) && !defined(__unix__) && !defined(__APPLE__)
 #error "ticl's arena allocator requires a Unix-like OS or Windows"
@@ -437,6 +440,8 @@ ticl_allocator_arena_node_init(size_t capacity)
     if (buf == nullptr) {
         return nullptr;
     }
+    // fresh OS mappings are already zeroed, so the zero invariant of the
+    // backing bump allocator holds without a memset
 
     TiclAllocatorArenaNode *node = (TiclAllocatorArenaNode *)buf;
     buf += sizeof(TiclAllocatorArenaNode);
@@ -479,6 +484,9 @@ typedef struct
     // before mapping new memory
     while (a->tail->next) {
         a->tail = a->tail->next;
+        // retained nodes are dirty; restore the zero invariant before reuse
+        memset(
+            a->tail->backing_allocator.buf, 0, a->tail->backing_allocator.used);
         a->tail->backing_allocator.used = 0;
         TiclAllocResult res =
             ticl_allocator_bump_alloc(&a->tail->backing_allocator, size, align);
@@ -581,6 +589,8 @@ static inline void ticl_allocator_arena_free([[maybe_unused]] void *self,
         current = next;
     }
     last->next = nullptr;
+    // re-zero the reclaimed span; alloc relies on [used, cap) being zero
+    memset(last->backing_allocator.buf, 0, last->backing_allocator.used);
     last->backing_allocator.used = 0;
     self->head = last;
     self->tail = last;
@@ -670,9 +680,13 @@ static inline void ticl_allocator_arena_scratch_free(
     TiclAllocatorArenaScratch *self)
 {
     // nodes created since the checkpoint stay mapped and linked past the
-    // tail; growth reuses them before mapping new memory
+    // tail; growth reuses them before mapping new memory. Only the span the
+    // scratch consumed is re-zeroed here; the retained nodes are re-zeroed
+    // lazily when growth reuses them
     self->backing_allocator->tail = self->checkpoint_node;
-    self->checkpoint_node->backing_allocator.used = self->checkpoint_used;
+    TiclAllocatorBump *b = &self->checkpoint_node->backing_allocator;
+    memset(b->buf + self->checkpoint_used, 0, b->used - self->checkpoint_used);
+    b->used = self->checkpoint_used;
 }
 
 /// Creates a scratch allocator over `backing_allocator`, checkpointing its
@@ -706,5 +720,44 @@ ticl_allocator_arena_scratch_init(
     TiclAllocator name =                                                       \
         ticl_allocator_arena_scratch_init(&name##_state, (backing_ptr))
 #endif
+#endif // !TICL_ALLOCATOR_NO_ARENA && !TICL_ALLOCATOR_NO_BUMP
 
 #endif
+
+/* REFERENCES:
+ * interfaces in C:
+ * https://terramorpha.github.io/doing-encapsulation-in-c.html
+ *
+ * ryan fluery - untangling lifetimes:
+ * https://www.rfleury.com/p/untangling-lifetimes-the-arena-allocator
+ *
+ * magicalbat - i hate malloc and free:
+ * https://youtu.be/jgiMagdjA1s?si=uxtKGn8coIbk1nNW
+ *
+ * reddit: Implemented a simple Arena allocator:
+ * https://www.reddit.com/r/cprogramming/comments/1pk0cu2/new_to_c_my_first_c_project_implemented_a_simple/?utm_source=share&utm_medium=mweb3x&utm_name=mweb3xcss&utm_term=1
+ *
+ * ginger bill: memory allocation strategies
+ * https://www.gingerbill.org/series/memory-allocation-strategies/
+ *
+ * antonz: allocators
+ * https://antonz.org/allocators/
+ *
+ * antonz: interfaces in C
+ * https://antonz.org/interfaces-in-c/
+ *
+ * libcaffeine
+ * https://codeberg.org/SMicucci/libcaffeine
+ *
+ * sorber: getting memory using mmap
+ * https://youtu.be/XV5sRaSVtXQ?si=sGrvhyWvJ1u_2nCx
+ *
+ * sorber: map files into memory
+ * https://youtu.be/m7E9piHcfr4?si=mPusmfMLbgLtoPuh
+ *
+ * sorber: shared memory using mmap
+ * https://youtu.be/rPV6b8BUwxM?si=p5I0b0PFzbtnLs-1
+ *
+ * presentation on "understanding mmap"
+ * https://youtu.be/8hVLcyBkSXY?si=bIsC7S6-zCVZF_Qz
+ */

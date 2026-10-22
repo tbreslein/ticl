@@ -3,6 +3,17 @@
 #include "../include/allocator.h"
 #include "../include/test.h"
 
+static int ticl_test_all_zero(const void *ptr, size_t n)
+{
+    const uint8_t *p = ptr;
+    for (size_t i = 0; i < n; i++) {
+        if (p[i] != 0) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 TICL_TEST_CASE(libc_alloc_single)
 {
     TiclAllocator a = ticl_allocator_libc_init();
@@ -96,6 +107,89 @@ TICL_TEST_CASE(libc_realloc_zero_size)
     ticl_assert_eq(shrunk.ptr, res.ptr, "original ptr preserved on error");
 
     ticl_free(a, res.ptr);
+}
+
+TICL_TEST_CASE(libc_alloc_zeroed)
+{
+    TiclAllocator a = ticl_allocator_libc_init();
+    TiclAllocResult res = ticl_alloc_n(a, uint8_t, 64);
+    ticl_assert_eq(res.err, TiclAllocError_None, "alloc succeeds");
+    ticl_assert(ticl_test_all_zero(res.ptr, 64), "fresh alloc is zeroed");
+
+    ticl_free_n(a, res.ptr, 64);
+}
+
+TICL_TEST_CASE(bump_alloc_zeroed)
+{
+    static uint8_t buf[64];
+    // a dirty caller-provided buffer must still yield zeroed allocations
+    memset(buf, 0xFF, sizeof(buf));
+    TiclAllocatorBump state;
+    TiclAllocator a = ticl_allocator_bump_init(&state, buf, sizeof(buf));
+
+    TiclAllocResult res = ticl_alloc_n(a, uint8_t, 32);
+    ticl_assert_eq(res.err, TiclAllocError_None, "alloc succeeds");
+    ticl_assert(
+        ticl_test_all_zero(res.ptr, 32), "alloc from dirty buffer is zeroed");
+}
+
+TICL_TEST_CASE(bump_reset_rezeroes)
+{
+    static uint8_t buf[64];
+    TiclAllocatorBump state;
+    TiclAllocator a = ticl_allocator_bump_init(&state, buf, sizeof(buf));
+
+    TiclAllocResult first = ticl_alloc_n(a, uint8_t, 32);
+    ticl_assert_eq(first.err, TiclAllocError_None, "alloc succeeds");
+    memset(first.ptr, 0xFF, 32);
+
+    ticl_allocator_bump_reset(&state);
+    TiclAllocResult second = ticl_alloc_n(a, uint8_t, 32);
+    ticl_assert_eq(second.ptr, first.ptr, "reset reuses the same memory");
+    ticl_assert(ticl_test_all_zero(second.ptr, 32),
+        "memory reclaimed by reset is re-zeroed");
+}
+
+TICL_TEST_CASE(bump_realloc_shrink_rezeroes_tail)
+{
+    static uint8_t buf[64];
+    TiclAllocatorBump state;
+    TiclAllocator a = ticl_allocator_bump_init(&state, buf, sizeof(buf));
+
+    TiclAllocResult res = ticl_alloc_n(a, uint8_t, 32);
+    ticl_assert_eq(res.err, TiclAllocError_None, "alloc succeeds");
+    memset(res.ptr, 0xFF, 32);
+
+    // shrinking the last allocation in place releases a dirty tail
+    TiclAllocResult shrunk =
+        a.m->realloc(a.self, res.ptr, 32, 8, alignof(uint8_t));
+    ticl_assert_eq(shrunk.err, TiclAllocError_None, "shrink succeeds");
+
+    TiclAllocResult tail = ticl_alloc_n(a, uint8_t, 24);
+    ticl_assert_eq(tail.err, TiclAllocError_None, "tail alloc succeeds");
+    ticl_assert(ticl_test_all_zero(tail.ptr, 24),
+        "tail released by shrink is re-zeroed");
+}
+
+TICL_TEST_CASE(bump_scratch_reset_rezeroes)
+{
+    static uint8_t buf[64];
+    TiclAllocatorBump backing;
+    TiclAllocator bump = ticl_allocator_bump_init(&backing, buf, sizeof(buf));
+
+    TiclAllocatorBumpScratch scratch_state;
+    TiclAllocator scratch =
+        ticl_allocator_bump_scratch_init(&scratch_state, &backing);
+
+    TiclAllocResult inner = ticl_alloc_n(scratch, uint8_t, 32);
+    ticl_assert_eq(inner.err, TiclAllocError_None, "scratch alloc succeeds");
+    memset(inner.ptr, 0xFF, 32);
+
+    ticl_allocator_bump_scratch_reset(&scratch_state);
+    TiclAllocResult reuse = ticl_alloc_n(bump, uint8_t, 32);
+    ticl_assert_eq(reuse.ptr, inner.ptr, "reset reuses the scratch span");
+    ticl_assert(ticl_test_all_zero(reuse.ptr, 32),
+        "span reclaimed by scratch reset is re-zeroed");
 }
 
 TICL_TEST_CASE(bump_alloc_single)
@@ -675,6 +769,8 @@ TICL_TEST_CASE(arena_reset)
 
     TiclAllocResult again = ticl_alloc_n(a, uint8_t, 200);
     ticl_assert_eq(again.err, TiclAllocError_None, "alloc after reset works");
+    ticl_assert(ticl_test_all_zero(again.ptr, 200),
+        "memory reclaimed by arena reset is re-zeroed");
 
     ticl_allocator_arena_deinit(&arena);
 }
@@ -720,6 +816,31 @@ TICL_TEST_CASE(arena_scratch_reset_restores)
     TiclAllocResult again = ticl_alloc_n(a, uint8_t, 2000);
     ticl_assert_eq(again.err, TiclAllocError_None, "re-alloc succeeds");
     ticl_assert_eq(arena.tail, grown_node, "growth reuses the retained node");
+
+    ticl_allocator_arena_deinit(&arena);
+}
+
+TICL_TEST_CASE(arena_scratch_reset_rezeroes_retained)
+{
+    TiclAllocatorArena arena;
+    TiclAllocator a = ticl_allocator_arena_init(&arena, 256);
+
+    TiclAllocatorArenaScratch scratch_state;
+    TiclAllocator scratch =
+        ticl_allocator_arena_scratch_init(&scratch_state, &arena);
+
+    // force growth so the dirty memory lives in a retained node
+    TiclAllocResult inner = ticl_alloc_n(scratch, uint8_t, 2000);
+    ticl_assert_eq(inner.err, TiclAllocError_None, "scratch alloc succeeds");
+    memset(inner.ptr, 0xFF, 2000);
+
+    ticl_allocator_arena_scratch_reset(&scratch_state);
+
+    // growth reuses the retained node; its dirty contents must be re-zeroed
+    TiclAllocResult again = ticl_alloc_n(a, uint8_t, 2000);
+    ticl_assert_eq(again.err, TiclAllocError_None, "re-alloc succeeds");
+    ticl_assert(ticl_test_all_zero(again.ptr, 2000),
+        "reused retained node is re-zeroed");
 
     ticl_allocator_arena_deinit(&arena);
 }
@@ -817,12 +938,17 @@ TICL_TEST_MAIN()
     TICL_RUN_TEST_CASE(libc_alloc_n_overflow);
     TICL_RUN_TEST_CASE(libc_realloc_grow);
     TICL_RUN_TEST_CASE(libc_realloc_zero_size);
+    TICL_RUN_TEST_CASE(libc_alloc_zeroed);
     TICL_RUN_TEST_CASE(bump_alloc_single);
     TICL_RUN_TEST_CASE(bump_alloc_array);
     TICL_RUN_TEST_CASE(bump_allocs_do_not_overlap);
     TICL_RUN_TEST_CASE(bump_alignment);
     TICL_RUN_TEST_CASE(bump_misaligned_buffer);
     TICL_RUN_TEST_CASE(bump_alloc_zero_size);
+    TICL_RUN_TEST_CASE(bump_alloc_zeroed);
+    TICL_RUN_TEST_CASE(bump_reset_rezeroes);
+    TICL_RUN_TEST_CASE(bump_realloc_shrink_rezeroes_tail);
+    TICL_RUN_TEST_CASE(bump_scratch_reset_rezeroes);
     TICL_RUN_TEST_CASE(bump_oom);
     TICL_RUN_TEST_CASE(bump_realloc_last_inplace);
     TICL_RUN_TEST_CASE(bump_realloc_copies);
@@ -843,6 +969,7 @@ TICL_TEST_MAIN()
     TICL_RUN_TEST_CASE(arena_realloc);
     TICL_RUN_TEST_CASE(arena_reset);
     TICL_RUN_TEST_CASE(arena_scratch_reset_restores);
+    TICL_RUN_TEST_CASE(arena_scratch_reset_rezeroes_retained);
     TICL_RUN_TEST_CASE(arena_scratch_nested);
     TICL_RUN_TEST_CASE(arena_scratch_scoped_macro);
 }
