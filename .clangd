@@ -8,4 +8,11 @@ CompileFlags:
 If:
   PathMatch: include/dynarray\.h
 CompileFlags:
-  Add: [-DTICL_ARRAY_T=int, -Wno-unused-parameter, -Wno-unused-function, -Wno-return-type]
+  Add: [
+      -DTICL_ARRAY_T=int,
+      -DTICL_SLIST_T=int,
+      -DTICL_DLIST_T=int,
+      -Wno-unused-parameter,
+      -Wno-unused-function,
+      -Wno-return-type
+  ]

@@ -8,7 +8,10 @@
 /* USAGE:
  * Header template for a dynamic array, stb-style: the array is a plain
  * TICL_ARRAY_T* whose length and capacity live in a header just before the
- * pointer. Design copied from https://www.davidpriver.com/ctemplates.html
+ * pointer.
+ *
+ * Template header design was copied from:
+ * https://www.davidpriver.com/ctemplates.html
  *
  * Define TICL_ARRAY_T before including; the header pastes it into the
  * generated function names:
@@ -98,11 +101,6 @@ typedef struct
 #define ticl_array_len(a) ((a) != nullptr ? ticl_array_header((a))->len : 0)
 #define ticl_array_cap(a) ((a) != nullptr ? ticl_array_header((a))->cap : 0)
 
-// Why three COMB macros: you need exactly that much indirection. Arguments
-// adjacent to ## are not macro-expanded, so pre##word can only live in the
-// innermost macro (COMB2). COMB1 exists to force TICL_ARRAY_PREFIX to expand to
-// array_int_ before the paste. IMPL is just the public alias so call sites read
-// nicely. Minimal form is IMPL → COMB1 → COMB2, which is what you have.
 #define TICL_ARRAY_IMPL(word) TICL_ARRAY_COMB1(TICL_ARRAY_PREFIX, word)
 #define TICL_ARRAY_COMB1(pre, word) TICL_ARRAY_COMB2(pre, word)
 #define TICL_ARRAY_COMB2(pre, word) pre##word
