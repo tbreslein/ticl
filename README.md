@@ -12,7 +12,7 @@ Targets 64-bit systems only: sizes, lengths and capacities are fixed-width
 | DATA STRUCTURES          |                                                     |
 | [x] allocator.h          | allocators: bump, bump-arenas, scratch-arenas       |
 | [x] string.h             | length based strings                                |
-| [ ] dynarray.h           | generic dynamic array                               |
+| [x] dynarray.h           | generic dynamic array                               |
 | [ ] single-linked-list.h | generic single linked list                          |
 | [ ] doubly-linked-list.h | generic doubly linked list                          |
 | [ ] ring-buffer.h        | generic ring buffer                                 |

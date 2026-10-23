@@ -3,6 +3,7 @@
  */
 
 #include "../include/string.h"
+#include <inttypes.h>
 #include <stdio.h>
 
 int main(void)
@@ -67,10 +68,12 @@ int main(void)
         err = ticl_string_append(a, &grown, (TiclStringView){", world", 7});
     }
     if (err != TiclAllocError_None) {
+        // the first append may already have allocated; don't leak it
+        ticl_free_n(a, grown.data, grown.capacity);
         fputs("allocation failed\n", stderr);
         return 1;
     }
-    printf("grown: %.*s (capacity %zu)\n", (int)grown.len, grown.data,
+    printf("grown: %.*s (capacity %" PRIu64 ")\n", (int)grown.len, grown.data,
         grown.capacity);
 
     // with the libc allocator, freeing is on you

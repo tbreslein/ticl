@@ -16,14 +16,37 @@
  *   #define TICL_ARRAY_T int
  *   #include "ticl/dynarray.h"   // generates array_int_init, ...
  *
- *   int *xs = nullptr;           // nullptr is a valid empty array
+ *   int *xs = nullptr; // nullptr is a valid empty array
  *   array_int_init(&xs, 0, 8, allocator);
  *   array_int_push_back(&xs, 42, allocator);
+ *   int last = array_int_pop_back(xs);
+ *   // keeps order, O(n)
+ *   int gone = array_int_remove_stable_at_idx(xs, 0);
+ *   // O(1), moves the last element into the gap
+ *   gone = array_int_swap_remove_at_idx(xs, 0);
+ *   array_int_clear(xs); // len = 0, keeps capacity
+ *   // frees the memory and nulls the pointer
+ *   array_int_deinit(&xs, allocator);
  *   uint64_t n = ticl_array_len(xs);
  *
  * init, ensure_capacity, ensure_capacity_exact and push_back take a
- * TICL_ARRAY_T** because they may (re)allocate and move the buffer; the other
- * functions take the plain pointer.
+ * TICL_ARRAY_T** because they may (re)allocate and move the buffer; deinit
+ * takes one as well, to null the caller's pointer. The other functions take
+ * the plain pointer.
+ *
+ * Semantics: pop_back and the remove functions return the removed element and
+ * zero the vacated slot; popping an empty array or removing an out-of-range
+ * index is a bug and traps via assert (compiled out under NDEBUG).
+ * ensure_capacity grows geometrically (doubling) but at least to the given
+ * minimum; ensure_capacity_exact grows to exactly the given capacity and
+ * never shrinks. Element types with an alignment beyond 16 are supported via
+ * padding in front of the header (see _ticl_array_layout).
+ *
+ * Lifetime: with the libc allocator you MUST call deinit to release the
+ * memory (it computes the base pointer through the padding, which callers
+ * cannot do by hand). With bump and arena allocators free is a no-op, so
+ * deinit only nulls the pointer; their memory is reclaimed wholesale via
+ * their reset/deinit functions.
  *
  * Optional defines before including:
  *   TICL_ARRAY_NAME       base name, default array_<TICL_ARRAY_T>; the default
@@ -48,6 +71,7 @@
 #include <assert.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 typedef struct
 {
@@ -129,6 +153,7 @@ static inline TiclArrayLayout _ticl_array_layout(uint64_t type_align)
 #endif
 
 #define TICL_ARRAY_init TICL_ARRAY_IMPL(init)
+#define TICL_ARRAY_deinit TICL_ARRAY_IMPL(deinit)
 #define TICL_ARRAY_clear TICL_ARRAY_IMPL(clear)
 #define TICL_ARRAY_clear_zeroed TICL_ARRAY_IMPL(clear_zeroed)
 #define TICL_ARRAY_ensure_capacity TICL_ARRAY_IMPL(ensure_capacity)
@@ -143,6 +168,9 @@ static inline TiclArrayLayout _ticl_array_layout(uint64_t type_align)
 TICL_ARRAY_LINKAGE
 TiclAllocResult TICL_ARRAY_init(
     TICL_ARRAY_T **a, uint64_t len, uint64_t cap, TiclAllocator allocator);
+
+TICL_ARRAY_LINKAGE
+void TICL_ARRAY_deinit(TICL_ARRAY_T **a, TiclAllocator allocator);
 
 TICL_ARRAY_LINKAGE
 void TICL_ARRAY_clear(TICL_ARRAY_T *a);
@@ -211,13 +239,36 @@ TiclAllocResult TICL_ARRAY_init(
 }
 
 TICL_ARRAY_LINKAGE
+void TICL_ARRAY_deinit(TICL_ARRAY_T **a, TiclAllocator allocator)
+{
+    if (*a == nullptr) {
+        return;
+    }
+
+    // free the whole allocation starting from its base pointer, which lives
+    // (layout.offset - sizeof(TiclArrayHeader)) bytes in front of the header
+    TiclArrayHeader *header = ticl_array_header(*a);
+    TiclArrayLayout layout = _ticl_array_layout(alignof(TICL_ARRAY_T));
+    uint8_t *base =
+        (uint8_t *)header - (layout.offset - sizeof(TiclArrayHeader));
+    uint64_t size = header->cap * sizeof(TICL_ARRAY_T) + layout.offset;
+    allocator.m->free(allocator.self, base, size, layout.align);
+    *a = nullptr;
+}
+
+TICL_ARRAY_LINKAGE
 void TICL_ARRAY_clear(TICL_ARRAY_T *a)
-{ // TODO
+{
+    TiclArrayHeader *header = ticl_array_header(a);
+    header->len = 0;
 }
 
 TICL_ARRAY_LINKAGE
 void TICL_ARRAY_clear_zeroed(TICL_ARRAY_T *a)
-{ // TODO
+{
+    TiclArrayHeader *header = ticl_array_header(a);
+    memset(a, 0, header->len * sizeof(TICL_ARRAY_T));
+    header->len = 0;
 }
 
 TICL_ARRAY_LINKAGE
@@ -318,24 +369,45 @@ TiclAllocResult TICL_ARRAY_push_back(
 TICL_ARRAY_LINKAGE
 TICL_ARRAY_T TICL_ARRAY_pop_back(TICL_ARRAY_T *a)
 {
-    // TODO
+    TiclArrayHeader *header = ticl_array_header(a);
+    assert(header->len > 0);
+    TICL_ARRAY_T current_item = a[header->len - 1];
+
+    memset(&a[--header->len], 0, sizeof(TICL_ARRAY_T));
+
+    return current_item;
 }
 
 TICL_ARRAY_LINKAGE
 TICL_ARRAY_T TICL_ARRAY_remove_stable_at_idx(TICL_ARRAY_T *a, uint64_t i)
 {
-    // TODO
+    TiclArrayHeader *header = ticl_array_header(a);
+    assert(i < header->len);
+    TICL_ARRAY_T current_item = a[i];
+
+    memmove(&a[i], &a[i + 1], (header->len - i - 1) * sizeof(TICL_ARRAY_T));
+    memset(&a[--header->len], 0, sizeof(TICL_ARRAY_T));
+
+    return current_item;
 }
 
 TICL_ARRAY_LINKAGE
 TICL_ARRAY_T TICL_ARRAY_swap_remove_at_idx(TICL_ARRAY_T *a, uint64_t i)
 {
-    // TODO
+    TiclArrayHeader *header = ticl_array_header(a);
+    assert(i < header->len);
+    TICL_ARRAY_T current_item = a[i];
+
+    a[i] = a[header->len - 1];
+    memset(&a[--header->len], 0, sizeof(TICL_ARRAY_T));
+
+    return current_item;
 }
 
 #endif
 
 #undef TICL_ARRAY_init
+#undef TICL_ARRAY_deinit
 #undef TICL_ARRAY_clear
 #undef TICL_ARRAY_clear_zeroed
 #undef TICL_ARRAY_ensure_capacity

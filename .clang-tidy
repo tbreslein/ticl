@@ -1,0 +1,3 @@
+# the Annex K "secure" functions this check demands (fprintf_s, ...) exist
+# basically only in MSVC; following it would make the code less portable
+Checks: '-clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling'

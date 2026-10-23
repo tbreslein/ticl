@@ -1,0 +1,13 @@
+# keep the root config's disabled checks (InheritParentConfig defaults to
+# false, so without this the root's Annex-K disable is lost for test files)
+InheritParentConfig: true
+# test-only analyzer noise:
+# - unix.Malloc: ticl_assert macros return early from a failing test, skipping
+#   ticl_free; leaked-on-failed-test memory is reclaimed at process exit
+# - core.NullDereference / cstring.NullArg: the analyzer cannot infer
+#   ptr != nullptr from err == TiclAllocError_None (the invariant lives in the
+#   allocator contract behind the vtable), so every successful-alloc-then-use
+#   pattern looks like a null deref to it
+# - deadcode.DeadStores: flags throwaway result variables in test setup code
+# all three stay enabled for include/ and examples/, where they catch real bugs
+Checks: '-clang-analyzer-unix.Malloc, -clang-analyzer-core.NullDereference, -clang-analyzer-unix.cstring.NullArg, -clang-analyzer-deadcode.DeadStores'

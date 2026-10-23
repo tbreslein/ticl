@@ -3,6 +3,7 @@
  */
 
 #include "../include/allocator.h"
+#include <inttypes.h>
 #include <stdio.h>
 
 int main(void)
@@ -80,12 +81,13 @@ int main(void)
         printf(" %d", arr[i]);
     }
     putchar('\n');
-    printf("bump used: %zu of %zu bytes\n", state.used, state.cap);
+    printf(
+        "bump used: %" PRIu64 " of %" PRIu64 " bytes\n", state.used, state.cap);
 
     // reset invalidates every pointer handed out so far and makes the whole
     // buffer reusable; this is how a bump allocator "frees"
     ticl_allocator_bump_reset(&state);
-    printf("bump used after reset: %zu\n", state.used);
+    printf("bump used after reset: %" PRIu64 "\n", state.used);
 
     res = ticl_alloc(bump, int);
     if (res.err != TiclAllocError_None) {
@@ -112,12 +114,13 @@ int main(void)
     for (int i = 0; i < 8; i++) {
         arr[i] = i + i;
     }
-    printf("scratch used: %zu of %zu bytes\n", state.used, state.cap);
+    printf("scratch used: %" PRIu64 " of %" PRIu64 " bytes\n", state.used,
+        state.cap);
 
     // mandatory: reset the scratch before using the backing allocator again.
     // *y (allocated before the scratch) stays valid; arr does not
     ticl_allocator_bump_scratch_reset(&scratch_state);
-    printf("bump used after scratch reset: %zu\n", state.used);
+    printf("bump used after scratch reset: %" PRIu64 "\n", state.used);
     printf("outer allocation still alive: %d\n", *y);
 
     // gcc/clang only: the scoped macro declares the state and handle for you
@@ -132,9 +135,9 @@ int main(void)
             fputs("scoped scratch allocation failed\n", stderr);
             return 1;
         }
-        printf("bump used inside scoped scratch: %zu\n", state.used);
+        printf("bump used inside scoped scratch: %" PRIu64 "\n", state.used);
     }
-    printf("bump used after scoped scratch: %zu\n", state.used);
+    printf("bump used after scoped scratch: %" PRIu64 "\n", state.used);
 #endif
 
     // the arena is a bump allocator that grows: it mmaps a new, doubly-sized
@@ -189,10 +192,10 @@ int main(void)
             fputs("scoped arena scratch allocation failed\n", stderr);
             return 1;
         }
-        printf("arena used inside scoped scratch: %zu\n",
+        printf("arena used inside scoped scratch: %" PRIu64 "\n",
             arena.tail->backing_allocator.used);
     }
-    printf("arena used after scoped scratch: %zu\n",
+    printf("arena used after scoped scratch: %" PRIu64 "\n",
         arena.tail->backing_allocator.used);
 #endif
 

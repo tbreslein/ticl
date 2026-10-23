@@ -106,7 +106,7 @@ TICL_TEST_CASE(libc_realloc_zero_size)
     ticl_assert_eq(shrunk.err, TiclAllocError_Overflow, "realloc to 0 errors");
     ticl_assert_eq(shrunk.ptr, res.ptr, "original ptr preserved on error");
 
-    ticl_free(a, res.ptr);
+    ticl_free(a, (int *)res.ptr);
 }
 
 // libc realloc does not preserve alignment beyond alignof(max_align_t), so
@@ -162,7 +162,7 @@ TICL_TEST_CASE(libc_alloc_zeroed)
     ticl_assert_eq(res.err, TiclAllocError_None, "alloc succeeds");
     ticl_assert(ticl_test_all_zero(res.ptr, 64), "fresh alloc is zeroed");
 
-    ticl_free_n(a, res.ptr, 64);
+    ticl_free_n(a, (uint8_t *)res.ptr, 64);
 }
 
 TICL_TEST_CASE(bump_alloc_zeroed)

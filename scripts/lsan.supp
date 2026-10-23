@@ -1,0 +1,2 @@
+# macOS system noise: libobjc/dyld initializers allocate and never free
+leak:libobjc.A.dylib
