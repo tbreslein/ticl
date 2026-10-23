@@ -431,6 +431,97 @@ TICL_TEST_CASE(swap_remove_last_element)
     ticl_assert_eq(xs[0], 1, "remaining element untouched");
 }
 
+TICL_TEST_CASE(slice_of_splits_array_into_ranges)
+{
+    static uint8_t buf[BUF_SIZE];
+    BUMP(a);
+
+    int *xs = nullptr;
+    TiclAllocResult res = array_int_init(&xs, 0, 8, a);
+    ticl_assert_eq(res.err, TiclAllocError_None, "init succeeds");
+    for (int i = 0; i < 6; i++) {
+        res = array_int_push_back(&xs, i * 10, a);
+    }
+
+    array_int_slice head = array_int_slice_of(xs, 0, 2);
+    array_int_slice tail = array_int_slice_of(xs, 2, UINT64_MAX);
+    ticl_assert_eq(head.len, 2, "head covers the first two items");
+    ticl_assert_eq(tail.len, 4, "overlong len is clamped to the array");
+    ticl_assert_eq(head.data, xs, "head starts at the array");
+    ticl_assert_eq(tail.data, xs + 2, "tail starts after the head");
+    ticl_assert_eq(array_int_slice_at(head, 1), 10, "at reads through");
+    ticl_assert_eq(array_int_slice_at(tail, 3), 50, "at reads through");
+
+    // slices alias the buffer: writes through one are visible in the other
+    head.data[1] = 99;
+    ticl_assert_eq(xs[1], 99, "slice write lands in the array");
+}
+
+TICL_TEST_CASE(slice_of_past_end_and_null_yield_empty)
+{
+    static uint8_t buf[BUF_SIZE];
+    BUMP(a);
+
+    int *xs = nullptr;
+    TiclAllocResult res = array_int_init(&xs, 0, 4, a);
+    ticl_assert_eq(res.err, TiclAllocError_None, "init succeeds");
+    res = array_int_push_back(&xs, 1, a);
+
+    array_int_slice s = array_int_slice_of(xs, 1, 3);
+    ticl_assert_eq(s.len, 0, "offset == len yields an empty slice");
+    s = array_int_slice_of(xs, 100, 3);
+    ticl_assert_eq(s.len, 0, "offset past the end yields an empty slice");
+
+    s = array_int_slice_of(nullptr, 0, 3);
+    ticl_assert_eq(s.len, 0, "nullptr array yields an empty slice");
+    ticl_assert_eq(s.data, nullptr, "nullptr array yields a null data ptr");
+}
+
+TICL_TEST_CASE(slice_sub_reslices_within_bounds)
+{
+    static uint8_t buf[BUF_SIZE];
+    BUMP(a);
+
+    int *xs = nullptr;
+    TiclAllocResult res = array_int_init(&xs, 0, 8, a);
+    ticl_assert_eq(res.err, TiclAllocError_None, "init succeeds");
+    for (int i = 0; i < 5; i++) {
+        res = array_int_push_back(&xs, i + 1, a);
+    }
+
+    array_int_slice s = array_int_slice_of(xs, 0, UINT64_MAX);
+    array_int_slice mid = array_int_slice_sub(s, 1, 3);
+    ticl_assert_eq(mid.len, 3, "sub-slice has requested len");
+    ticl_assert_eq(mid.data, xs + 1, "sub-slice starts at the offset");
+    ticl_assert_eq(array_int_slice_at(mid, 0), 2, "at reads through");
+
+    mid = array_int_slice_sub(s, 3, UINT64_MAX);
+    ticl_assert_eq(mid.len, 2, "overlong len is clamped to the slice");
+
+    mid = array_int_slice_sub(s, 5, 1);
+    ticl_assert_eq(mid.len, 0, "offset at the end yields an empty slice");
+    mid = array_int_slice_sub(s, 99, 1);
+    ticl_assert_eq(mid.len, 0, "offset past the end yields an empty slice");
+}
+
+TICL_TEST_CASE(slice_at_returns_element)
+{
+    static uint8_t buf[BUF_SIZE];
+    BUMP(a);
+
+    int *xs = nullptr;
+    TiclAllocResult res = array_int_init(&xs, 0, 4, a);
+    ticl_assert_eq(res.err, TiclAllocError_None, "init succeeds");
+    for (int i = 0; i < 3; i++) {
+        res = array_int_push_back(&xs, i * i, a);
+    }
+
+    array_int_slice s = array_int_slice_of(xs, 0, UINT64_MAX);
+    ticl_assert_eq(array_int_slice_at(s, 0), 0, "first element");
+    ticl_assert_eq(array_int_slice_at(s, 2), 4, "last element");
+    // out-of-range access traps via assert, like pop_back on an empty array
+}
+
 TICL_TEST_CASE(deinit_nulls_pointer)
 {
     static uint8_t buf[BUF_SIZE];
@@ -466,6 +557,10 @@ TICL_TEST_MAIN()
     TICL_RUN_TEST_CASE(remove_stable_last_element);
     TICL_RUN_TEST_CASE(swap_remove_moves_last_into_gap);
     TICL_RUN_TEST_CASE(swap_remove_last_element);
+    TICL_RUN_TEST_CASE(slice_of_splits_array_into_ranges);
+    TICL_RUN_TEST_CASE(slice_of_past_end_and_null_yield_empty);
+    TICL_RUN_TEST_CASE(slice_sub_reslices_within_bounds);
+    TICL_RUN_TEST_CASE(slice_at_returns_element);
     TICL_RUN_TEST_CASE(deinit_nulls_pointer);
     TICL_RUN_TEST_CASE(libc_sanity);
     TICL_RUN_TEST_CASE(arena_sanity);

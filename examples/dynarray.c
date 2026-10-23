@@ -48,6 +48,21 @@ int main(void)
     }
     print_array("after ensure(32): ", xs);
 
+    // slices are non-owning {data, len} views into the buffer, handy for
+    // splitting an array into ranges without tracking offsets by hand.
+    // beware: any push/grow may realloc and invalidate them
+    array_int_slice head = array_int_slice_of(xs, 0, 3);
+    array_int_slice tail = array_int_slice_of(xs, 3, UINT64_MAX);
+    printf("head [len %" PRIu64 "]:", head.len);
+    for (uint64_t i = 0; i < head.len; i++) {
+        printf(" %d", array_int_slice_at(head, i));
+    }
+    printf("\ntail [len %" PRIu64 "]:", tail.len);
+    for (uint64_t i = 0; i < tail.len; i++) {
+        printf(" %d", array_int_slice_at(tail, i));
+    }
+    putchar('\n');
+
     // pop returns and removes the last element
     int popped = array_int_pop_back(xs);
     printf("popped %d\n", popped);

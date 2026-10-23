@@ -29,6 +29,13 @@
  *   array_int_deinit(&xs, allocator);
  *   uint64_t n = ticl_array_len(xs);
  *
+ *   // slices are non-owning {data, len} views into the buffer, for
+ *   // splitting an array into ranges without tracking offsets by hand
+ *   array_int_slice head = array_int_slice_of(xs, 0, 2);
+ *   array_int_slice tail = array_int_slice_of(xs, 2, UINT64_MAX);
+ *   array_int_slice rest = array_int_slice_sub(head, 1, UINT64_MAX);
+ *   int first = array_int_slice_at(head, 0); // asserts on out of range
+ *
  * init, ensure_capacity, ensure_capacity_exact and push_back take a
  * TICL_ARRAY_T** because they may (re)allocate and move the buffer; deinit
  * takes one as well, to null the caller's pointer. The other functions take
@@ -42,6 +49,10 @@
  * never shrinks. Element types with an alignment beyond 16 are supported via
  * padding in front of the header (see _ticl_array_layout).
  *
+ * Slices alias the array's buffer: any operation that may reallocate it
+ * (push_back, ensure_capacity, deinit) invalidates every slice taken from
+ * it. Slices own nothing and never touch the allocator.
+ *
  * Lifetime: with the libc allocator you MUST call deinit to release the
  * memory (it computes the base pointer through the padding, which callers
  * cannot do by hand). With bump and arena allocators free is a no-op, so
@@ -54,6 +65,7 @@
  *                         (for e.g. struct foo, define TICL_ARRAY_NAME
  *                         yourself)
  *   TICL_ARRAY_PREFIX     function prefix, default <TICL_ARRAY_NAME>_
+ *   TICL_SLICE_NAME       slice type name, default <TICL_ARRAY_NAME>_slice
  *   TICL_ARRAY_LINKAGE    default static inline
  *   TICL_ARRAY_DECLS_ONLY emit declarations only
  *
@@ -152,6 +164,21 @@ static inline TiclArrayLayout _ticl_array_layout(uint64_t type_align)
 #define TICL_ARRAY_LINKAGE static inline
 #endif
 
+// name of the generated slice type
+#ifndef TICL_SLICE_NAME
+#define TICL_SLICE_NAME TICL_ARRAY_COMB1(TICL_ARRAY_NAME, _slice)
+#endif
+
+/// A non-owning view into an array's buffer as a fat pointer making it cheap to
+/// copy.
+/// WARNING: any operation that may reallocate the array (push_back,
+/// ensure_capacity, deinit) invalidates all slices taken from it.
+typedef struct
+{
+    TICL_ARRAY_T *data;
+    uint64_t len;
+} TICL_SLICE_NAME;
+
 #define TICL_ARRAY_init TICL_ARRAY_IMPL(init)
 #define TICL_ARRAY_deinit TICL_ARRAY_IMPL(deinit)
 #define TICL_ARRAY_clear TICL_ARRAY_IMPL(clear)
@@ -162,6 +189,9 @@ static inline TiclArrayLayout _ticl_array_layout(uint64_t type_align)
 #define TICL_ARRAY_pop_back TICL_ARRAY_IMPL(pop_back)
 #define TICL_ARRAY_remove_stable_at_idx TICL_ARRAY_IMPL(remove_stable_at_idx)
 #define TICL_ARRAY_swap_remove_at_idx TICL_ARRAY_IMPL(swap_remove_at_idx)
+#define TICL_ARRAY_slice_of TICL_ARRAY_IMPL(slice_of)
+#define TICL_ARRAY_slice_sub TICL_ARRAY_IMPL(slice_sub)
+#define TICL_ARRAY_slice_at TICL_ARRAY_IMPL(slice_at)
 
 #ifdef TICL_ARRAY_DECLS_ONLY
 
@@ -198,6 +228,17 @@ TICL_ARRAY_T TICL_ARRAY_remove_stable_at_idx(TICL_ARRAY_T *a, uint64_t i);
 
 TICL_ARRAY_LINKAGE
 TICL_ARRAY_T TICL_ARRAY_swap_remove_at_idx(TICL_ARRAY_T *a, uint64_t i);
+
+TICL_ARRAY_LINKAGE
+TICL_SLICE_NAME TICL_ARRAY_slice_of(
+    TICL_ARRAY_T *a, uint64_t offset, uint64_t len);
+
+TICL_ARRAY_LINKAGE
+TICL_SLICE_NAME TICL_ARRAY_slice_sub(
+    TICL_SLICE_NAME s, uint64_t offset, uint64_t len);
+
+TICL_ARRAY_LINKAGE
+TICL_ARRAY_T TICL_ARRAY_slice_at(TICL_SLICE_NAME s, uint64_t i);
 
 #else
 
@@ -404,6 +445,44 @@ TICL_ARRAY_T TICL_ARRAY_swap_remove_at_idx(TICL_ARRAY_T *a, uint64_t i)
     return current_item;
 }
 
+TICL_ARRAY_LINKAGE
+TICL_SLICE_NAME TICL_ARRAY_slice_of(
+    TICL_ARRAY_T *a, uint64_t offset, uint64_t len)
+{
+    uint64_t array_len = ticl_array_len(a);
+    if (offset >= array_len) {
+        return (TICL_SLICE_NAME){
+            .data = a != nullptr ? a + array_len : nullptr, .len = 0};
+    }
+    uint64_t actual_len = array_len - offset;
+    if (len < actual_len) {
+        actual_len = len;
+    }
+    return (TICL_SLICE_NAME){.data = a + offset, .len = actual_len};
+}
+
+TICL_ARRAY_LINKAGE
+TICL_SLICE_NAME TICL_ARRAY_slice_sub(
+    TICL_SLICE_NAME s, uint64_t offset, uint64_t len)
+{
+    if (offset >= s.len) {
+        return (TICL_SLICE_NAME){
+            .data = s.data != nullptr ? s.data + s.len : nullptr, .len = 0};
+    }
+    uint64_t actual_len = s.len - offset;
+    if (len < actual_len) {
+        actual_len = len;
+    }
+    return (TICL_SLICE_NAME){.data = s.data + offset, .len = actual_len};
+}
+
+TICL_ARRAY_LINKAGE
+TICL_ARRAY_T TICL_ARRAY_slice_at(TICL_SLICE_NAME s, uint64_t i)
+{
+    assert(i < s.len);
+    return s.data[i];
+}
+
 #endif
 
 #undef TICL_ARRAY_init
@@ -416,22 +495,18 @@ TICL_ARRAY_T TICL_ARRAY_swap_remove_at_idx(TICL_ARRAY_T *a, uint64_t i)
 #undef TICL_ARRAY_pop_back
 #undef TICL_ARRAY_remove_stable_at_idx
 #undef TICL_ARRAY_swap_remove_at_idx
+#undef TICL_ARRAY_slice_of
+#undef TICL_ARRAY_slice_sub
+#undef TICL_ARRAY_slice_at
 #undef TICL_ARRAY_LINKAGE
 #undef TICL_ARRAY_PREFIX
 #undef TICL_ARRAY_NAME
+#undef TICL_SLICE_NAME
 #undef TICL_ARRAY_T
 
 #ifdef TICL_ARRAY_DECLS_ONLY
 #undef TICL_ARRAY_DECLS_ONLY
 #endif
-
-/* TESTING (when test/dynarray.c gets written):
- * Use the bump allocator as the primary test allocator: its fixed buffer
- * lets us control available memory exactly, so functions that may reallocate
- * can be checked to grow precisely when expected (allocations past the
- * budget fail with OOM instead of silently succeeding). Add sanity checks
- * with the libc and arena allocators on top.
- */
 
 /* REFERENCES:
  * templates in C
