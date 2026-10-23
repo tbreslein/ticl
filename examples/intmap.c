@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
+#define TICL_IMAP_V int
 #include "../include/intmap.h"
 #include <stdio.h>
 

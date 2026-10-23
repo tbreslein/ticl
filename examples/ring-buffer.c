@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
+#define TICL_RING_T int
 #include "../include/ring-buffer.h"
 #include <stdio.h>
 

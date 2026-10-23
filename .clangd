@@ -18,6 +18,65 @@ CompileFlags:
   ]
 ---
 If:
+  PathMatch: include/heap\.h
+CompileFlags:
+  Add: [
+      -DTICL_HEAP_T=int,
+      "-DTICL_HEAP_CMP(a,b)=((a)<(b))",
+      -Wno-unused-parameter,
+      -Wno-unused-function,
+      -Wno-return-type
+  ]
+---
+If:
+  PathMatch: include/ring-buffer\.h
+CompileFlags:
+  Add: [
+      -DTICL_RING_T=int,
+      -Wno-unused-parameter,
+      -Wno-unused-function,
+      -Wno-return-type
+  ]
+---
+If:
+  PathMatch: include/hashmap\.h
+CompileFlags:
+  Add: [
+      -DTICL_HMAP_K=int,
+      -DTICL_HMAP_V=int,
+      "-DTICL_HMAP_HASH(k)=0",
+      -Wno-unused-parameter,
+      -Wno-unused-function,
+      -Wno-return-type
+  ]
+---
+If:
+  PathMatch: include/hashset\.h
+CompileFlags:
+  Add: [
+      -DTICL_HSET_K=int,
+      "-DTICL_HSET_HASH(k)=0",
+      -Wno-unused-parameter,
+      -Wno-unused-function,
+      -Wno-return-type
+  ]
+---
+If:
+  PathMatch: include/intmap\.h
+CompileFlags:
+  Add: [
+      -DTICL_IMAP_V=int,
+      -Wno-unused-parameter,
+      -Wno-unused-function,
+      -Wno-return-type
+  ]
+---
+If:
+  PathMatch: include/bitset\.h
+CompileFlags:
+  Add: [-Wno-unused-parameter, -Wno-unused-function, -Wno-return-type]
+---
+If:
   PathMatch: include/single-linked-list\.h
 CompileFlags:
   Add: [-DTICL_SLIST_T=int, -Wno-unused-function]
