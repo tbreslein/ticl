@@ -16,3 +16,8 @@ CompileFlags:
       -Wno-unused-function,
       -Wno-return-type
   ]
+---
+If:
+  PathMatch: include/single-linked-list\.h
+CompileFlags:
+  Add: [-DTICL_SLIST_T=int, -Wno-unused-function]
