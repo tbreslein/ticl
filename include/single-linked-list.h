@@ -34,6 +34,10 @@
  *   slist_int *popped = slist_int_pop_front(&head);
  *   ticl_free(allocator, popped);
  *
+ *   // O(n): walks to find the node's predecessor
+ *   slist_int *gone = slist_int_remove_node(&head, some_node);
+ *   ticl_free(allocator, gone);
+ *
  * The *_data_* functions allocate a node for you and report allocation
  * failure through TiclAllocResult. The *_node_* variants link a node you
  * allocated yourself (via init_node) and cannot fail.
@@ -103,6 +107,7 @@
 #define TICL_SLIST_get_node_at_idx TICL_SLIST_IMPL(get_node_at_idx)
 #define TICL_SLIST_set_at_idx TICL_SLIST_IMPL(set_at_idx)
 #define TICL_SLIST_remove_at_idx TICL_SLIST_IMPL(remove_at_idx)
+#define TICL_SLIST_remove_node TICL_SLIST_IMPL(remove_node)
 #define TICL_SLIST_insert_node_at_idx TICL_SLIST_IMPL(insert_node_at_idx)
 #define TICL_SLIST_insert_data_at_idx TICL_SLIST_IMPL(insert_data_at_idx)
 #define TICL_SLIST_push_node_front TICL_SLIST_IMPL(push_node_front)
@@ -160,6 +165,10 @@ TICL_SLIST_NAME *TICL_SLIST_pop_back(TICL_SLIST_NAME **x);
 
 TICL_SLIST_LINKAGE
 TICL_SLIST_NAME *TICL_SLIST_remove_at_idx(TICL_SLIST_NAME **x, uint64_t idx);
+
+TICL_SLIST_LINKAGE
+TICL_SLIST_NAME *TICL_SLIST_remove_node(
+    TICL_SLIST_NAME **x, TICL_SLIST_NAME *node);
 
 TICL_SLIST_LINKAGE
 void TICL_SLIST_insert_node_at_idx(
@@ -323,6 +332,27 @@ TICL_SLIST_NAME *TICL_SLIST_remove_at_idx(TICL_SLIST_NAME **x, uint64_t idx)
 }
 
 TICL_SLIST_LINKAGE
+TICL_SLIST_NAME *TICL_SLIST_remove_node(
+    TICL_SLIST_NAME **x, TICL_SLIST_NAME *needle)
+{
+    assert(*x);
+    assert(needle);
+    if (*x == needle) {
+        return TICL_SLIST_pop_front(x);
+    }
+
+    TICL_SLIST_NAME *prev = *x;
+    while (prev->next && prev->next != needle) {
+        prev = prev->next;
+    }
+    assert(prev->next == needle); // needle must be in the list
+
+    prev->next = needle->next;
+    needle->next = nullptr;
+    return needle;
+}
+
+TICL_SLIST_LINKAGE
 void TICL_SLIST_insert_node_at_idx(
     TICL_SLIST_NAME **x, TICL_SLIST_NAME *y, uint64_t idx)
 {
@@ -370,6 +400,7 @@ void TICL_SLIST_reverse(TICL_SLIST_NAME **x)
 #undef TICL_SLIST_get_data_at_idx
 #undef TICL_SLIST_set_at_idx
 #undef TICL_SLIST_remove_at_idx
+#undef TICL_SLIST_remove_node
 #undef TICL_SLIST_insert_node_at_idx
 #undef TICL_SLIST_insert_data_at_idx
 #undef TICL_SLIST_push_node_front

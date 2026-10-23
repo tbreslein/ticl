@@ -362,6 +362,37 @@ TICL_TEST_CASE(reverse_list)
         slist_int_get_data_at_idx(head, 3), 4, "double reverse restores order");
 }
 
+TICL_TEST_CASE(remove_node_by_pointer)
+{
+    static uint8_t buf[BUF_SIZE];
+    BUMP(a);
+
+    slist_int *head = nullptr;
+    build_list(&head, 4, a); // 1, 2, 3, 4
+
+    // middle: no index needed, just the pointer
+    slist_int *node = slist_int_get_node_at_idx(head, 1);
+    slist_int *removed = slist_int_remove_node(&head, node);
+    ticl_assert_eq(removed, node, "returns the given node");
+    ticl_assert_eq(removed->data, 2, "removed the middle node");
+    ticl_assert_eq(removed->next, nullptr, "returned node is detached");
+    ticl_assert_eq(slist_int_get_data_at_idx(head, 0), 1, "prefix intact");
+    ticl_assert_eq(slist_int_get_data_at_idx(head, 1), 3, "suffix shifted");
+
+    // head by pointer
+    removed = slist_int_remove_node(&head, head);
+    ticl_assert_eq(removed->data, 1, "removed the head");
+    ticl_assert_eq(slist_int_get_data_at_idx(head, 0), 3, "head advanced");
+
+    // tail by pointer
+    removed = slist_int_remove_node(&head, slist_int_get_tail(head));
+    ticl_assert_eq(removed->data, 4, "removed the tail");
+    ticl_assert_eq(slist_int_get_tail(head)->data, 3, "new tail is correct");
+    ticl_assert_eq(
+        slist_int_get_tail(head)->next, nullptr, "new tail has no successor");
+    // removing a node that is not in the list traps via assert
+}
+
 TICL_TEST_MAIN()
 {
     TICL_RUN_TEST_CASE(init_node_sets_data_and_nulls_next);
@@ -381,6 +412,7 @@ TICL_TEST_MAIN()
     TICL_RUN_TEST_CASE(remove_at_idx_zero_pops_front);
     TICL_RUN_TEST_CASE(remove_at_idx_middle_links_around_target);
     TICL_RUN_TEST_CASE(remove_at_idx_last_updates_tail);
+    TICL_RUN_TEST_CASE(remove_node_by_pointer);
     TICL_RUN_TEST_CASE(insert_at_idx_zero_and_append);
     TICL_RUN_TEST_CASE(insert_node_at_idx_middle);
     TICL_RUN_TEST_CASE(reverse_list);
