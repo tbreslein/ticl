@@ -209,103 +209,275 @@ TICL_DLIST_LINKAGE
 TiclAllocResult TICL_DLIST_init_node(
     TICL_DLIST_NODE_NAME **x, TICL_DLIST_T data, TiclAllocator allocator)
 {
-    // TODO
+    TiclAllocResult res = ticl_alloc(allocator, TICL_DLIST_NODE_NAME);
+    if (res.err != TiclAllocError_None) {
+        return res;
+    }
+
+    *x = res.ptr;
+    (*x)->data = data;
+    (*x)->next = nullptr;
+    (*x)->prev = nullptr;
+    return res;
 }
 
 TICL_DLIST_LINKAGE
 TICL_DLIST_NODE_NAME *TICL_DLIST_get_node_at_idx(
     TICL_DLIST_NAME *x, uint64_t idx)
 {
-    // TODO
+    assert(x);
+    assert(idx < x->len);
+    // walk from the nearer end
+    if (idx < x->len / 2) {
+        TICL_DLIST_NODE_NAME *current = x->head;
+        for (uint64_t i = 0; i < idx; i++) {
+            current = current->next;
+        }
+        return current;
+    }
+    TICL_DLIST_NODE_NAME *current = x->tail;
+    for (uint64_t i = x->len - 1; i > idx; i--) {
+        current = current->prev;
+    }
+    return current;
 }
 
 TICL_DLIST_LINKAGE
 TICL_DLIST_T TICL_DLIST_get_data_at_idx(TICL_DLIST_NAME *x, uint64_t idx)
 {
-    // TODO
+    // this call asserts idx < x->len
+    TICL_DLIST_NODE_NAME *y = TICL_DLIST_get_node_at_idx(x, idx);
+    return y->data;
 }
 
 TICL_DLIST_LINKAGE
 void TICL_DLIST_set_at_idx(TICL_DLIST_NAME *x, TICL_DLIST_T data, uint64_t idx)
 {
-    // TODO
+    // this call asserts idx < x->len
+    TICL_DLIST_NODE_NAME *y = TICL_DLIST_get_node_at_idx(x, idx);
+    y->data = data;
 }
 
 TICL_DLIST_LINKAGE
 void TICL_DLIST_push_node_front(TICL_DLIST_NAME *x, TICL_DLIST_NODE_NAME *y)
 {
-    // TODO
+    assert(x);
+    assert(y);
+    y->prev = nullptr;
+    y->next = x->head;
+    if (x->head) {
+        x->head->prev = y;
+    } else {
+        x->tail = y;
+    }
+    x->head = y;
+    x->len++;
 }
 
 TICL_DLIST_LINKAGE
 TiclAllocResult TICL_DLIST_push_data_front(
     TICL_DLIST_NAME *x, TICL_DLIST_T data, TiclAllocator allocator)
 {
-    // TODO
+    TICL_DLIST_NODE_NAME *new_node = nullptr;
+    TiclAllocResult res = TICL_DLIST_init_node(&new_node, data, allocator);
+    if (res.err == TiclAllocError_None) {
+        TICL_DLIST_push_node_front(x, new_node);
+    }
+    return res;
 }
 
 TICL_DLIST_LINKAGE
 void TICL_DLIST_push_node_back(TICL_DLIST_NAME *x, TICL_DLIST_NODE_NAME *y)
 {
-    // TODO
+    assert(x);
+    assert(y);
+    y->next = nullptr;
+    y->prev = x->tail;
+    if (x->tail) {
+        x->tail->next = y;
+    } else {
+        x->head = y;
+    }
+    x->tail = y;
+    x->len++;
 }
 
 TICL_DLIST_LINKAGE
 TiclAllocResult TICL_DLIST_push_data_back(
     TICL_DLIST_NAME *x, TICL_DLIST_T data, TiclAllocator allocator)
 {
-    // TODO
+    assert(x);
+    TICL_DLIST_NODE_NAME *new_node = nullptr;
+    TiclAllocResult res = TICL_DLIST_init_node(&new_node, data, allocator);
+    if (res.err == TiclAllocError_None) {
+        TICL_DLIST_push_node_back(x, new_node);
+    }
+    return res;
 }
 
 TICL_DLIST_LINKAGE
 TICL_DLIST_NODE_NAME *TICL_DLIST_pop_front(TICL_DLIST_NAME *x)
 {
-    // TODO
+    assert(x);
+    assert(x->head);
+    TICL_DLIST_NODE_NAME *res = x->head;
+    x->head = res->next;
+    if (x->head) {
+        x->head->prev = nullptr;
+    } else {
+        x->tail = nullptr;
+    }
+    x->len--;
+    res->next = nullptr;
+    res->prev = nullptr;
+    return res;
 }
 
 TICL_DLIST_LINKAGE
 TICL_DLIST_NODE_NAME *TICL_DLIST_pop_back(TICL_DLIST_NAME *x)
 {
-    // TODO
+    assert(x);
+    assert(x->tail);
+    TICL_DLIST_NODE_NAME *res = x->tail;
+    x->tail = res->prev;
+    if (x->tail) {
+        x->tail->next = nullptr;
+    } else {
+        x->head = nullptr;
+    }
+    x->len--;
+    res->next = nullptr;
+    res->prev = nullptr;
+    return res;
 }
 
 TICL_DLIST_LINKAGE
 TICL_DLIST_NODE_NAME *TICL_DLIST_remove_at_idx(TICL_DLIST_NAME *x, uint64_t idx)
 {
-    // TODO
+    if (idx == 0) {
+        return TICL_DLIST_pop_front(x);
+    }
+    if (idx == x->len - 1) {
+        return TICL_DLIST_pop_back(x);
+    }
+
+    TICL_DLIST_NODE_NAME *y = TICL_DLIST_get_node_at_idx(x, idx);
+    TICL_DLIST_NODE_NAME *prev = y->prev;
+    TICL_DLIST_NODE_NAME *next = y->next;
+    prev->next = next;
+    next->prev = prev;
+    x->len--;
+    y->next = nullptr;
+    y->prev = nullptr;
+    return y;
 }
 
 TICL_DLIST_LINKAGE
 TICL_DLIST_NODE_NAME *TICL_DLIST_remove_node(
     TICL_DLIST_NAME *x, TICL_DLIST_NODE_NAME *node)
 {
-    // TODO
+    assert(x);
+    assert(node);
+#ifndef NDEBUG
+    // membership can't be verified in O(1), so the release path trusts the
+    // caller that the node can be found; debug builds walk the list to check
+    bool found = false;
+    for (TICL_DLIST_NODE_NAME *c = x->head; c; c = c->next) {
+        if (c == node) {
+            found = true;
+            break;
+        }
+    }
+    assert(found);
+#endif
+    if (node->prev) {
+        node->prev->next = node->next;
+    } else {
+        x->head = node->next;
+    }
+    if (node->next) {
+        node->next->prev = node->prev;
+    } else {
+        x->tail = node->prev;
+    }
+    x->len--;
+    node->next = nullptr;
+    node->prev = nullptr;
+    return node;
 }
 
 TICL_DLIST_LINKAGE
 void TICL_DLIST_insert_node_at_idx(
     TICL_DLIST_NAME *x, TICL_DLIST_NODE_NAME *y, uint64_t idx)
 {
-    // TODO
+    assert(x);
+    assert(y);
+    if (idx == 0) {
+        TICL_DLIST_push_node_front(x, y);
+        return;
+    }
+    if (idx == x->len) {
+        TICL_DLIST_push_node_back(x, y);
+        return;
+    }
+    // this call asserts idx < x->len
+    TICL_DLIST_NODE_NAME *next = TICL_DLIST_get_node_at_idx(x, idx);
+    TICL_DLIST_NODE_NAME *prev = next->prev;
+    y->next = next;
+    y->prev = prev;
+    prev->next = y;
+    next->prev = y;
+    x->len++;
 }
 
 TICL_DLIST_LINKAGE
 TiclAllocResult TICL_DLIST_insert_data_at_idx(TICL_DLIST_NAME *x,
     TICL_DLIST_T data, uint64_t idx, TiclAllocator allocator)
 {
-    // TODO
+    if (idx == 0) {
+        return TICL_DLIST_push_data_front(x, data, allocator);
+    }
+    if (idx == x->len) {
+        return TICL_DLIST_push_data_back(x, data, allocator);
+    }
+    assert(idx < x->len);
+    TICL_DLIST_NODE_NAME *new_node = nullptr;
+    TiclAllocResult res = TICL_DLIST_init_node(&new_node, data, allocator);
+    if (res.err == TiclAllocError_None) {
+        TICL_DLIST_insert_node_at_idx(x, new_node, idx);
+    }
+    return res;
 }
 
 TICL_DLIST_LINKAGE
 void TICL_DLIST_reverse(TICL_DLIST_NAME *x)
 {
-    // TODO
+    assert(x);
+    TICL_DLIST_NODE_NAME *current = x->head;
+    while (current) {
+        TICL_DLIST_NODE_NAME *next = current->next;
+        current->next = current->prev;
+        current->prev = next;
+        current = next;
+    }
+    current = x->head;
+    x->head = x->tail;
+    x->tail = current;
 }
 
 TICL_DLIST_LINKAGE
 void TICL_DLIST_deinit(TICL_DLIST_NAME *x, TiclAllocator allocator)
 {
-    // TODO
+    assert(x);
+    TICL_DLIST_NODE_NAME *current = x->head;
+    while (current) {
+        TICL_DLIST_NODE_NAME *next = current->next;
+        ticl_free(allocator, current);
+        current = next;
+    }
+    x->head = nullptr;
+    x->tail = nullptr;
+    x->len = 0;
 }
 
 #endif

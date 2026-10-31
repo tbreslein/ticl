@@ -14,7 +14,7 @@ Targets 64-bit systems only: sizes, lengths and capacities are fixed-width
 | [x] string.h             | length based strings                                |
 | [x] dynarray.h           | generic dynamic array                               |
 | [x] single-linked-list.h | generic single linked list                          |
-| [ ] double-linked-list.h | generic double linked list                          |
+| [x] double-linked-list.h | generic double linked list                          |
 | [ ] heap.h               | generic min/max heap                                |
 | [ ] ring-buffer.h        | generic ring buffer                                 |
 | [ ] hashmap.h            | generic hash map                                    |

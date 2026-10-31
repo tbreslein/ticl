@@ -132,9 +132,11 @@ typedef struct
 
 typedef struct
 {
-    TICL_HMAP_ENTRY_NAME *entries; // one flat allocation
-    uint64_t cap;                  // always a power of two
-    uint64_t len;                  // live entries
+    TICL_HMAP_ENTRY_NAME *entries;
+    // always a power of two
+    uint64_t cap;
+    // number of live entries
+    uint64_t len;
 } TICL_HMAP_NAME;
 
 #ifdef TICL_HMAP_DECLS_ONLY
