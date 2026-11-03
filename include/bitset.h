@@ -49,17 +49,49 @@
 
 typedef struct
 {
-    uint64_t *words; // bit (key - min_key) lives in words[off / 64]
-    uint64_t cap;    // number of representable keys, always a multiple of 64
-    uint64_t len;    // number of present keys
-    int64_t min_key; // key of bit 0 in words[0], ALWAYS a multiple of 64
+    /// bit (key - min_key) lives in words[off / 64]
+    uint64_t *words;
+    /// user defined cap to the number of keys in the set
+    uint64_t cap;
+    /// number of present keys
+    uint64_t len;
+    /// user defined smallest key in the set
+    int64_t min_key;
+
+    /// len of the words array
+    uint64_t __len_words;
+    /// number of actually representable keys, always a multiple of 64
+    uint64_t __actual_cap;
+    /// key of bit 0 in words[0], always a multiple of 64
+    uint64_t __actual_min_key;
 } TiclBitset;
 
 [[nodiscard]] static inline TiclAllocError ticl_bitset_init(
     TiclBitset *bs, int64_t min_key, uint64_t cap, TiclAllocator allocator)
 {
-    // TODO: round min_key DOWN and cap UP to multiples of 64 (min 64), alloc
-    // cap / 64 words, zero them
+    // TODO: document that we round min_key DOWN and cap UP to multiples of 64
+    assert(bs);
+
+    if (cap < 64) {
+        bs->__actual_cap = 64;
+    } else {
+        bs->__actual_cap = (cap + 63) & ~63;
+    }
+
+    bs->__len_words = bs->__actual_cap / 64;
+    TiclAllocResult res = ticl_alloc_n(allocator, uint64_t, bs->__len_words);
+    if (res.err != TiclAllocError_None) {
+        return res.err;
+    }
+
+    bs->words = res.ptr;
+    for (size_t i = 0; i < bs->__len_words; i++) {
+        bs->words[i] = 0;
+    }
+    bs->__actual_min_key = min_key & ~63;
+    bs->min_key = min_key;
+    bs->cap = cap;
+    bs->len = 0;
 }
 
 static inline void ticl_bitset_deinit(TiclBitset *bs, TiclAllocator allocator)
