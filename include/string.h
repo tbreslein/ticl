@@ -71,7 +71,10 @@ ticl_string_view_from_string(TiclString *str, uint64_t offset, uint64_t len)
 [[nodiscard, maybe_unused]] static inline TiclStringView
 ticl_string_view_from_c_string(char *buf, uint64_t maxlen)
 {
-    uint64_t actual_len = strnlen(buf, maxlen);
+    // memchr instead of strnlen: strnlen is POSIX and hidden by -std=c23
+    // on glibc
+    const char *nul = memchr(buf, '\0', (size_t)maxlen);
+    uint64_t actual_len = nul ? (uint64_t)(nul - buf) : maxlen;
     return (TiclStringView){buf, actual_len};
 }
 
