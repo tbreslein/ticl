@@ -95,6 +95,53 @@
 #define TICL_RING_COMB1(pre, word) TICL_RING_COMB2(pre, word)
 #define TICL_RING_COMB2(pre, word) pre##word
 
+[[maybe_unused]] static inline void ticl__ring_unmap_mirrored(
+    void *base, uint64_t bytes)
+{
+    munmap(base, 2 * bytes);
+}
+
+// maps `bytes` of memory twice, back to back. both maps are backed by the same
+// physical pages such that writing through the first map at [0, bytes) is
+// visible at [bytes, 2*bytes) and vice versa. `bytes` must be page-aligned.
+// returns the base of the first view, or nullptr on failure.
+[[maybe_unused, nodiscard]] static inline void *ticl__ring_map_mirrored(
+    uint64_t bytes)
+{
+    // 1. reserve 2*byes of address space
+    // TODO: explain each mmap argument we chose
+    uint8_t *base =
+        mmap(nullptr, 2 * bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (base == MAP_FAILED)
+        return nullptr;
+
+    // 2. create a backing array
+    int fd = -1;
+    for (int attempt = 0; attempt < 16; attempt++) {
+        char name[32];
+        // snprintf(name, sizeof(name), "/ticl-ring-%d-%d", (int)getpid(),
+        // attempt); fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600); if
+        // (fd >= 0)
+    }
+
+    // 3. map both halves onto the reserved space
+    for (int half = 0; half < 2; half++) {
+        // TODO: explain each mmap argument we chose
+        void *p = mmap(base + (size_t)half * bytes, bytes,
+            PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
+        if (p == MAP_FAILED) {
+            goto cleanup;
+        }
+    }
+
+exit:
+    close(fd);
+    return base;
+cleanup:
+    ticl__ring_unmap_mirrored(base, bytes);
+    goto exit;
+}
+
 #endif
 
 #ifndef TICL_RING_T
