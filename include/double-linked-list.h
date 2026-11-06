@@ -5,6 +5,10 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
+// TODO:
+// implement the array based linked list with the free list that is explained
+// here: https://youtu.be/VW_NUH-6kv0?si=Ypa5N5A3PDBX2QAG&t=1574
+
 /* USAGE:
  * Header template for a double linked list. Unlike the single linked list,
  * this one has an owning struct that tracks head, tail and length:
