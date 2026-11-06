@@ -55,6 +55,11 @@
  * TiclAllocError and report mmap failure as TiclAllocError_OOM. POSIX only
  * (Linux + macOS); Windows would need its own code path.
  *
+ * Feature-test macro: the mapping helpers need POSIX 2008 (shm_open,
+ * ftruncate). This header defines _POSIX_C_SOURCE 200809L itself if unset,
+ * but that only works when no libc header was included before this one;
+ * otherwise define it at the top of your TU, before the first libc include.
+ *
  * Semantics: FIFO when pushing back and popping front, but both ends
  * support push/pop/peek, so it works as a deque. Indices are logical:
  * idx 0 is the oldest element. push_* grows the buffer (doubling,
@@ -83,11 +88,21 @@
  * else.
  */
 
+// needs POSIX 2008 for shm_open/ftruncate; must be defined before the first
+// libc include in the TU, so TUs that include libc headers before this
+// header must define it themselves
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #ifndef RING_BUFFER_HEADER_H
 #define RING_BUFFER_HEADER_H
 
 #include "allocator.h"
 #include <assert.h>
+#include <fcntl.h> // O_RDWR, O_CREAT, O_EXCL for shm_open
+#include <stdio.h>
+#include <string.h>
 #include <sys/mman.h> // POSIX-only module: the magic ring buffer needs mmap
 #include <unistd.h>
 
@@ -101,32 +116,76 @@
     munmap(base, 2 * bytes);
 }
 
-// maps `bytes` of memory twice, back to back. both maps are backed by the same
-// physical pages such that writing through the first map at [0, bytes) is
-// visible at [bytes, 2*bytes) and vice versa. `bytes` must be page-aligned.
-// returns the base of the first view, or nullptr on failure.
+// maps `bytes` of memory twice, back to back: a "magic ring buffer". both
+// views are backed by the same physical pages, so writing through the first
+// view at [0, bytes) is visible at [bytes, 2*bytes) and vice versa. This
+// makes wrap-around reads/writes linear: data that would straddle the end
+// of the buffer simply continues into the mirror half.
+//
+// how it works: reserve 2*bytes of address space, then MAP_FIXED-map the same
+// POSIX shared memory object (a named, RAM-backed "file"; see shm_open) over
+// both halves with MAP_SHARED. two mappings of one object share its pages.
+//
+// `bytes` must be page-aligned. Returns the base of the first view, or
+// nullptr on failure.
 [[maybe_unused, nodiscard]] static inline void *ticl__ring_map_mirrored(
     uint64_t bytes)
 {
-    // 1. reserve 2*byes of address space
-    // TODO: explain each mmap argument we chose
+    // 1. reserve 2*bytes of address space
+    // explanation for the args:
+    //    nullptr:
+    //      the kernel picks the address
+    //    PROT_NONE:
+    //      no access; this only carves out address space, the real mappings
+    //      in step 3 replace it
+    //    MAP_PRIVATE|MAP_ANONYMOUS:
+    //      not backed by any file, so pure reservation; fd and offset are
+    //      unused (-1, 0)
     uint8_t *base =
         mmap(nullptr, 2 * bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (base == MAP_FAILED)
         return nullptr;
 
-    // 2. create a backing array
+    // 2. create a backing object
     int fd = -1;
-    for (int attempt = 0; attempt < 16; attempt++) {
+
+    static const int MAX_ATTEMPTS = 16;
+    for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+        // NOTE: shms are POSIX shared memory objects, which are named chunks of
+        // memory. we create this chunk, give it a name, and attach it to our
+        // file handle fd.
+        // these objects behave like a file in a lot of ways, but they live in
+        // RAM instead of on disk.
         char name[32];
-        // snprintf(name, sizeof(name), "/ticl-ring-%d-%d", (int)getpid(),
-        // attempt); fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600); if
-        // (fd >= 0)
+        // NOTE: this is thread-safe. O_EXCL makes name creation atomic in the
+        // kernel, so racing threads in this process (same pid) can't both win
+        // one name; the loser retries under the next attempt number
+        snprintf(
+            name, sizeof(name), "/ticl-ring-%d-%d", (int)getpid(), attempt);
+        // shm_open creates the memory object and returns a file descriptor
+        fd = shm_open(name,
+            // create the shm, but fail in case it already exists
+            O_RDWR | O_CREAT | O_EXCL, 0600);
+        if (fd >= 0) {
+            // removes the name from the name namespace, but the memory behind
+            // it survives until the file handle is closed.
+            shm_unlink(name);
+            break;
+        }
+    }
+    if (fd < 0 || ftruncate(fd, (off_t)bytes) != 0) {
+        goto cleanup;
     }
 
     // 3. map both halves onto the reserved space
     for (int half = 0; half < 2; half++) {
-        // TODO: explain each mmap argument we chose
+        // explanation for the args:
+        //   base + half*bytes + MAP_FIXED: land exactly on this half of the
+        //     reservation, replacing that part of the PROT_NONE mapping
+        //   PROT_READ|PROT_WRITE: the usable view of the data
+        //   MAP_SHARED: writes go to the backing object, which is what makes
+        //     both halves alias the same physical pages
+        //   fd, 0: both halves map the same object from offset 0
         void *p = mmap(base + (size_t)half * bytes, bytes,
             PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
         if (p == MAP_FAILED) {
@@ -135,10 +194,12 @@
     }
 
 exit:
+    // NOTE: close(-1) is a harmless no-op when shm_open failed
     close(fd);
     return base;
 cleanup:
     ticl__ring_unmap_mirrored(base, bytes);
+    base = nullptr;
     goto exit;
 }
 
@@ -267,115 +328,263 @@ void TICL_RING_consume(TICL_RING_NAME *rb, uint64_t n);
 TICL_RING_LINKAGE
 TiclAllocError TICL_RING_init(TICL_RING_NAME *rb, uint64_t min_cap)
 {
-    // TODO
+    uint64_t page = (uint64_t)sysconf(_SC_PAGESIZE);
+    uint64_t bytes = ticl_calc_size(sizeof(TICL_RING_T), min_cap);
+
+    if (bytes == 0) {
+        return min_cap == 0 ? TiclAllocError_None : TiclAllocError_Overflow;
+    }
+
+    // round up to a whole page
+    bytes = (bytes + page - 1) & ~(page - 1);
+
+    TICL_RING_T *items = ticl__ring_map_mirrored(bytes);
+    if (items == nullptr)
+        return TiclAllocError_OOM;
+
+    rb->items = items;
+    rb->cap = bytes / sizeof(TICL_RING_T);
+    rb->len = 0;
+    rb->head = 0;
+    return TiclAllocError_None;
 }
 
 TICL_RING_LINKAGE
 void TICL_RING_deinit(TICL_RING_NAME *rb)
 {
-    // TODO
+    // zero-init is still a valid empty buffer
+    if (rb->items != nullptr) {
+        ticl__ring_unmap_mirrored(rb->items, rb->cap * sizeof(TICL_RING_T));
+        *rb = (TICL_RING_NAME){0};
+    }
 }
 
 TICL_RING_LINKAGE
-bool TICL_RING_is_empty(TICL_RING_NAME *rb)
-{
-    // TODO
-}
+bool TICL_RING_is_empty(TICL_RING_NAME *rb) { return rb->len == 0; }
 
 TICL_RING_LINKAGE
-bool TICL_RING_is_full(TICL_RING_NAME *rb)
+bool TICL_RING_is_full(TICL_RING_NAME *rb) { return rb->len == rb->cap; }
+
+TICL_RING_LINKAGE
+TiclAllocError TICL_RING_reserve(TICL_RING_NAME *rb, uint64_t n)
 {
-    // TODO
+    // reject absurd sizes up front: if either operand is >= UINT64_MAX/2,
+    // then len + n, cap * 2, or the doubling loop below could wrap around
+    // and grow to a *smaller* capacity. Capping both below half keeps every
+    // addition and doubling in this function below the overflow point, so
+    // ticl_calc_size only has to catch the final new_cap * sizeof(T).
+    if (rb->len >= UINT64_MAX / 2 || n >= UINT64_MAX / 2)
+        return TiclAllocError_Overflow;
+
+    // enough space already?
+    if (n <= rb->cap - rb->len)
+        return TiclAllocError_None;
+
+    // zero-init buffer: just init
+    if (rb->items == nullptr)
+        return TICL_RING_init(rb, n);
+
+    // grow: double the current capacity, but at least fit len + n
+    uint64_t new_cap = rb->cap * 2;
+    while (new_cap < rb->len + n)
+        new_cap *= 2;
+
+    static uint64_t page_size = 0;
+    if (page_size == 0)
+        page_size = (uint64_t)sysconf(_SC_PAGESIZE);
+
+    uint64_t bytes = ticl_calc_size(sizeof(TICL_RING_T), new_cap);
+    if (bytes == 0)
+        return TiclAllocError_Overflow;
+
+    bytes = (bytes + page_size - 1) & ~(page_size - 1);
+
+    TICL_RING_T *new_items = ticl__ring_map_mirrored(bytes);
+    if (new_items == nullptr)
+        return TiclAllocError_OOM;
+
+    // the mirror makes the live window contiguous at items[head..head+len), so
+    // one memcpy moves everything. head resets to 0 in the new buffer
+    memcpy(new_items, rb->items + rb->head, rb->len * sizeof(TICL_RING_T));
+    ticl__ring_unmap_mirrored(rb->items, rb->cap * sizeof(TICL_RING_T));
+
+    rb->items = new_items;
+    rb->cap = bytes / sizeof(TICL_RING_T);
+    rb->head = 0;
+    return TiclAllocError_None;
 }
 
 TICL_RING_LINKAGE
 TiclAllocError TICL_RING_push_front(TICL_RING_NAME *rb, TICL_RING_T data)
 {
-    // TODO
+    assert(rb);
+    TiclAllocError err = TICL_RING_reserve(rb, 1);
+    if (err != TiclAllocError_None)
+        return err;
+
+    // move head one slot back; reserve ensure that cap > 0;
+    rb->head = rb->head == 0 ? rb->cap - 1 : rb->head - 1;
+    rb->items[rb->head] = data;
+    rb->len++;
+    return TiclAllocError_None;
 }
 
 TICL_RING_LINKAGE
 TiclAllocError TICL_RING_push_back(TICL_RING_NAME *rb, TICL_RING_T data)
 {
-    // TODO
+    assert(rb);
+    TiclAllocError err = TICL_RING_reserve(rb, 1);
+    if (err != TiclAllocError_None)
+        return err;
+
+    rb->items[rb->head + rb->len] = data;
+    rb->len++;
+    return TiclAllocError_None;
 }
 
 TICL_RING_LINKAGE
 TICL_RING_T TICL_RING_pop_front(TICL_RING_NAME *rb)
 {
-    // TODO
+    assert(!TICL_RING_is_empty(rb));
+    TICL_RING_T data = rb->items[rb->head];
+    // keep head within [0, cap)
+    rb->head = (rb->head + 1) % rb->cap;
+    rb->len--;
+    return data;
 }
 
 TICL_RING_LINKAGE
 TICL_RING_T TICL_RING_pop_back(TICL_RING_NAME *rb)
 {
-    // TODO
+    assert(!TICL_RING_is_empty(rb));
+    // just decrement len and return the item there; don't zero it.
+    rb->len--;
+    return rb->items[rb->head + rb->len];
 }
 
 TICL_RING_LINKAGE
 TICL_RING_T TICL_RING_peek_front(TICL_RING_NAME *rb)
 {
-    // TODO
+    assert(!TICL_RING_is_empty(rb));
+    return rb->items[rb->head];
 }
 
 TICL_RING_LINKAGE
 TICL_RING_T TICL_RING_peek_back(TICL_RING_NAME *rb)
 {
-    // TODO
+    assert(!TICL_RING_is_empty(rb));
+    return rb->items[rb->head + rb->len - 1];
 }
 
 TICL_RING_LINKAGE
 TICL_RING_T TICL_RING_get_at_idx(TICL_RING_NAME *rb, uint64_t idx)
 {
-    // TODO
+    assert(idx < rb->len);
+    return rb->items[rb->head + idx];
 }
 
 TICL_RING_LINKAGE
 void TICL_RING_set_at_idx(TICL_RING_NAME *rb, TICL_RING_T data, uint64_t idx)
 {
-    // TODO
+    assert(idx < rb->len);
+    rb->items[rb->head + idx] = data;
 }
 
 TICL_RING_LINKAGE
 TICL_RING_T TICL_RING_remove_stable_at_idx(TICL_RING_NAME *rb, uint64_t idx)
 {
-    // TODO
+    assert(idx < rb->len);
+    TICL_RING_T data = rb->items[rb->head + idx];
+    memmove(rb->items + rb->head + idx, rb->items + rb->head + idx + 1,
+        (rb->len - idx - 1) * sizeof(TICL_RING_T));
+    rb->len--;
+    return data;
 }
 
 TICL_RING_LINKAGE
 TICL_RING_T TICL_RING_swap_remove_at_idx(TICL_RING_NAME *rb, uint64_t idx)
 {
-    // TODO
+    assert(idx < rb->len);
+    TICL_RING_T data = rb->items[rb->head + idx];
+    rb->len--;
+    rb->items[rb->head + idx] = rb->items[rb->head + rb->len];
+    return data;
 }
 
-TICL_RING_LINKAGE
-TiclAllocError TICL_RING_reserve(TICL_RING_NAME *rb, uint64_t n)
-{
-    // TODO
-}
-
+/// Bulk-write entry point, the producer side of the slice API. Returns the
+/// buffer's free window as one contiguous span: reserve() enough space,
+/// write up to slice.len elements into slice.data, then call commit(n) to
+/// make the first n of them visible to readers. Writing without reserving
+/// first is fine as long as you stay within the returned len; reserve()
+/// merely guarantees the window is big enough.
+///
+/// Typical producer loop:
+///   ringbuf_T_reserve(&rb, want);
+///   ringbuf_T_slice w = ringbuf_T_write_slice(&rb);
+///   ... fill w.data[0..produced), produced <= w.len ...
+///   ringbuf_T_commit(&rb, produced);
+///
+/// The slice is borrowed, not owned: it is invalidated by anything that
+/// moves the data (push/pop, reserve-triggered growth), so fill it and
+/// commit immediately instead of holding on to it.
 TICL_RING_LINKAGE
 TICL_RING_SLICE_NAME TICL_RING_write_slice(TICL_RING_NAME *rb)
 {
-    // TODO
+    // the free window items[head+len .. head+cap) is always contiguous, no
+    // matter where the head is actually sitting
+    return (TICL_RING_SLICE_NAME){
+        .data = rb->items + rb->head + rb->len,
+        .len = rb->cap - rb->len,
+    };
 }
 
+/// Publishes n elements written through a write_slice(), making them the
+/// n newest elements of the buffer (readable via read_slice/get_at_idx and
+/// poppable from the back). n must not exceed the free window at the time
+/// of the matching write_slice() call; committing more is a bug and traps.
+/// commit(0) is a legal no-op. Does not allocate: reserve() ahead of time
+/// if you need the space.
 TICL_RING_LINKAGE
 void TICL_RING_commit(TICL_RING_NAME *rb, uint64_t n)
 {
-    // TODO
+    assert(n <= rb->cap - rb->len);
+    rb->len += n;
 }
 
+/// Bulk-read entry point, the consumer half of the slice API. Returns the
+/// buffer's live data as one contiguous span, oldest element first
+/// (slice.data[0] == peek_front()). Read up to slice.len elements, then
+/// call consume(n) to drop the first n of them from the buffer.
+///
+/// Typical consumer loop:
+///   ringbuf_T_slice r = ringbuf_T_read_slice(&rb);
+///   ... process r.data[0..consumed), consumed <= r.len ...
+///   ringbuf_T_consume(&rb, consumed);
+///
+/// Like write_slice, the slice is borrowed: it aliases the live buffer and
+/// is invalidated by any push/pop/reserve, so read it and consume right
+/// away.
 TICL_RING_LINKAGE
 TICL_RING_SLICE_NAME TICL_RING_read_slice(TICL_RING_NAME *rb)
 {
-    // TODO
+    return (TICL_RING_SLICE_NAME){
+        .data = rb->items + rb->head,
+        .len = rb->len,
+    };
 }
 
+/// Drops the n oldest elements after they were processed through a
+/// read_slice(). n must not exceed the buffer's len; consuming more is a
+/// bug and traps. consume(0) is a legal no-op, but note it still requires
+/// an initialized buffer (cap > 0): with no mapping there is no valid head
+/// to advance, so consuming from a zero-init buffer traps as well.
 TICL_RING_LINKAGE
 void TICL_RING_consume(TICL_RING_NAME *rb, uint64_t n)
 {
-    // TODO
+    assert(n <= rb->len);
+    assert(rb->cap > 0);
+    rb->head = (rb->head + n) % rb->cap;
+    rb->len -= n;
 }
 
 #endif

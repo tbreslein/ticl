@@ -16,7 +16,7 @@ Targets 64-bit systems only: sizes, lengths and capacities are fixed-width
 | [x] single-linked-list.h | generic single linked list                          |
 | [x] double-linked-list.h | generic double linked list                          |
 | [x] heap.h               | generic min/max heap                                |
-| [ ] ring-buffer.h        | generic ring buffer                                 |
+| [x] ring-buffer.h        | generic ring buffer                                 |
 | [ ] hashmap.h            | generic hash map                                    |
 | [ ] hashset.h            | generic hash set                                    |
 | [ ] intmap.h             | semi-generic array map for constrained integer keys |
