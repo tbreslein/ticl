@@ -33,7 +33,7 @@ static void build_list(dlist_int *list, int len, TiclAllocator a)
 // walks the list forward and backward, checking order and len
 static int list_is(dlist_int *list, const int *want, uint64_t len)
 {
-    if (list->len != len) {
+    if (list->data_len != len) {
         return 0;
     }
     dlist_int_node *node = list->head;
@@ -67,8 +67,8 @@ TICL_TEST_CASE(init_node_sets_data_and_nulls_links)
     ticl_assert_eq(res.err, TiclAllocError_None, "init succeeds");
     ticl_assert_eq(res.ptr, node, "out ptr is the allocated node");
     ticl_assert_eq(node->data, 42, "data is set");
-    ticl_assert_eq(node->next, nullptr, "next is null");
-    ticl_assert_eq(node->prev, nullptr, "prev is null");
+    ticl_assert_eq(node->next, -1, "next is -1");
+    ticl_assert_eq(node->prev, -1, "prev is -1");
 }
 
 TICL_TEST_CASE(init_node_oom_leaves_output_untouched)
@@ -90,14 +90,16 @@ TICL_TEST_CASE(push_front_and_back_on_empty_list)
     dlist_int list = {0};
     TiclAllocResult res = dlist_int_push_data_front(&list, 1, a);
     ticl_assert_eq(res.err, TiclAllocError_None, "push front succeeds");
-    ticl_assert_eq(list.head, list.tail, "one node is both ends");
-    ticl_assert_eq(list.len, 1, "len tracks the push");
+    ticl_assert_eq(
+        list.data_head_idx, list.data_tail_idx, "one node is both ends");
+    ticl_assert_eq(list.data_len, 1, "len tracks the push");
 
     list = (dlist_int){0};
     res = dlist_int_push_data_back(&list, 2, a);
     ticl_assert_eq(res.err, TiclAllocError_None, "push back succeeds");
-    ticl_assert_eq(list.head, list.tail, "one node is both ends");
-    ticl_assert_eq(list.head->data, 2, "data is set");
+    ticl_assert_eq(
+        list.data_head_idx, list.data_tail_idx, "one node is both ends");
+    ticl_assert_eq(dlist_int_get_data_front(&list), 2, "data is set");
 }
 
 TICL_TEST_CASE(push_front_prepends_and_links_both_ways)
@@ -108,14 +110,13 @@ TICL_TEST_CASE(push_front_prepends_and_links_both_ways)
     dlist_int list;
     build_list(&list, 2, a); // 1, 2
 
-    dlist_int_node *node = nullptr;
-    TiclAllocResult res = dlist_int_init_node(&node, 0, a);
-    ticl_assert_eq(res.err, TiclAllocError_None, "setup: node alloc succeeds");
-    dlist_int_push_node_front(&list, node);
+    dlist_int_node node = (dlist_int_node){.data = 0};
+    dlist_int_push_node_front(&list, node, a);
 
     const int want[] = {0, 1, 2};
     ticl_assert(list_is(&list, want, 3), "list is 0, 1, 2 both ways");
-    ticl_assert_eq(list.head, node, "new node is the head");
+    ticl_assert_eq(
+        dlist_int_get_data_front(&list), node.data, "new node is the head");
     ticl_assert_eq(list.head->next->prev, node, "old head links back");
 }
 
