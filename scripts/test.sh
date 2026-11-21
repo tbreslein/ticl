@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Builds every .c file in the given directories with clang and gcc,
 # then runs the resulting binaries. Usage: test.sh [dir...] (default: test)
 CFLAGS="${CFLAGS:--std=c23 -Wall -Wextra -Wpedantic}"
