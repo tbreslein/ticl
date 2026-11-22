@@ -248,7 +248,7 @@ TICL_TEST_CASE(reserve_error_path)
     ringbuf_int_deinit(&rb);
 }
 
-TICL_TEST_MAIN()
+TICL_TEST_SUITE(ring_buffer)
 {
     TICL_RUN_TEST_CASE(push_pop_fifo);
     TICL_RUN_TEST_CASE(deque_both_ends);

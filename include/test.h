@@ -50,7 +50,7 @@ TICL_TEST_CASE(foobar)
 // Inside of this function, you call the test cases you want to run using the
 // TICL_RUN_TEST_CASE macros. You may also pass arguments to this function to
 // configure the tests, as if the argument list was the init list of the
-// __TICL_TEST_CONFIG__ struct defined in ticl's test.h. At the time of writing
+// ticl_test_config_ struct defined in ticl's test.h. At the time of writing
 // this, these are the things you can configure (all default values are 0):
 //
 // - .fail_fast: set this to 1 in order for any test case to return immediately
@@ -93,65 +93,63 @@ TICL_TEST_MAIN()
 
 // === INTERNAL MACROS ===
 // helper macros to make ticl_assert_* macros easier to read and write
-#define __TICL_ASSERT__(lhs, op, rhs, desc)                                    \
+#define ticl_test_assert_(lhs, op, rhs, desc)                                  \
     do {                                                                       \
         if (lhs op rhs) {                                                      \
-            __TICL_ASSERT_SUCCESS__(                                           \
-                #lhs " " #op " " #rhs, desc, __config, __output);              \
+            ticl_test_report_success_(#lhs " " #op " " #rhs, desc, cfg, out);  \
         } else {                                                               \
-            __TICL_ASSERT_FAILURE__(#lhs " " #op " " #rhs, __FILE__, __LINE__, \
-                desc, __config, __output);                                     \
-            if (__config->fail_fast) {                                         \
+            ticl_test_report_failure_(                                         \
+                #lhs " " #op " " #rhs, __FILE__, __LINE__, desc, cfg, out);    \
+            if (cfg->fail_fast) {                                              \
                 return;                                                        \
             }                                                                  \
         }                                                                      \
     } while (0)
 
-#define __TICL_ASSERT_NO_OP__(lhs, op, rhs, desc)                              \
+#define ticl_test_assert_no_op_(lhs, op, rhs, desc)                            \
     do {                                                                       \
         if (lhs op rhs) {                                                      \
-            __TICL_ASSERT_SUCCESS__(#lhs, desc, __config, __output);           \
+            ticl_test_report_success_(#lhs, desc, cfg, out);                   \
         } else {                                                               \
-            __TICL_ASSERT_FAILURE__(                                           \
-                #lhs, __FILE__, __LINE__, desc, __config, __output);           \
-            if (__config->fail_fast) {                                         \
+            ticl_test_report_failure_(                                         \
+                #lhs, __FILE__, __LINE__, desc, cfg, out);                     \
+            if (cfg->fail_fast) {                                              \
                 return;                                                        \
             }                                                                  \
         }                                                                      \
     } while (0)
 
 // === TICL ASSERT MACROS ===
-// For most of these, the arguments of the __TICL_ASSERT__ macro tell you what
+// For most of these, the arguments of the ticl_test_assert_ macro tell you what
 // the macro tests for
 
 /// lhs == rhs
-#define ticl_assert_eq(lhs, rhs, desc) __TICL_ASSERT__(lhs, ==, rhs, desc)
+#define ticl_assert_eq(lhs, rhs, desc) ticl_test_assert_(lhs, ==, rhs, desc)
 
 /// lhs != rhs
-#define ticl_assert_neq(lhs, rhs, desc) __TICL_ASSERT__(lhs, !=, rhs, desc)
+#define ticl_assert_neq(lhs, rhs, desc) ticl_test_assert_(lhs, !=, rhs, desc)
 
 /// lhs > rhs
-#define ticl_assert_gt(lhs, rhs, desc) __TICL_ASSERT__(lhs, >, rhs, desc)
+#define ticl_assert_gt(lhs, rhs, desc) ticl_test_assert_(lhs, >, rhs, desc)
 
 /// lhs < rhs
-#define ticl_assert_lt(lhs, rhs, desc) __TICL_ASSERT__(lhs, <, rhs, desc)
+#define ticl_assert_lt(lhs, rhs, desc) ticl_test_assert_(lhs, <, rhs, desc)
 
 /// lhs >= rhs
-#define ticl_assert_geq(lhs, rhs, desc) __TICL_ASSERT__(lhs, >=, rhs, desc)
+#define ticl_assert_geq(lhs, rhs, desc) ticl_test_assert_(lhs, >=, rhs, desc)
 
 /// lhs <= rhs
-#define ticl_assert_leq(lhs, rhs, desc) __TICL_ASSERT__(lhs, <=, rhs, desc)
+#define ticl_assert_leq(lhs, rhs, desc) ticl_test_assert_(lhs, <=, rhs, desc)
 
 /// tests that two null terminated strings are equal to one another
 #define ticl_assert_streq(lhs, rhs, desc)                                      \
     do {                                                                       \
         if (strcmp(lhs, rhs) == 0) {                                           \
-            __TICL_ASSERT_SUCCESS__(                                           \
-                #lhs " == " #rhs, desc, __config, __output);                   \
+            ticl_test_report_success_(#lhs " == " #rhs, desc, cfg, out);       \
         } else {                                                               \
-            __TICL_ASSERT_FAILURE__(#lhs " == " #rhs, __FILE__, __LINE__,      \
-                desc, __config, __output);                                     \
-            if (__config->fail_fast) {                                         \
+            ticl_test_report_failure_(                                         \
+                #lhs " == " #rhs, __FILE__, __LINE__, desc, cfg, out);         \
+            if (cfg->fail_fast) {                                              \
                 return;                                                        \
             }                                                                  \
         }                                                                      \
@@ -161,12 +159,11 @@ TICL_TEST_MAIN()
 #define ticl_assert_strneq(lhs, rhs, desc)                                     \
     do {                                                                       \
         if (strcmp(lhs, rhs) != 0) {                                           \
-            __TICL_ASSERT_SUCCESS__(                                           \
-                #lhs " != " #rhs, desc, __config, __output);                   \
+            ticl_test_report_success_(#lhs " != " #rhs, desc, cfg, out);       \
         } else {                                                               \
-            __TICL_ASSERT_FAILURE__(#lhs " != " #rhs, __FILE__, __LINE__,      \
-                desc, __config, __output);                                     \
-            if (__config->fail_fast) {                                         \
+            ticl_test_report_failure_(                                         \
+                #lhs " != " #rhs, __FILE__, __LINE__, desc, cfg, out);         \
+            if (cfg->fail_fast) {                                              \
                 return;                                                        \
             }                                                                  \
         }                                                                      \
@@ -174,7 +171,7 @@ TICL_TEST_MAIN()
 
 /// just an assert that you can pass an arbitrary expression to that must
 /// evaluate to an int or bool
-#define ticl_assert(cond, desc) __TICL_ASSERT_NO_OP__(cond, !=, 0, desc)
+#define ticl_assert(cond, desc) ticl_test_assert_no_op_(cond, !=, 0, desc)
 
 /// Defines a single test case. The macro argument needs to be a valid C
 /// identifier name, because it's being concatenated onto a function name.
@@ -189,15 +186,15 @@ TICL_TEST_MAIN()
 /// }
 /// ```
 #define TICL_TEST_CASE(name)                                                   \
-    void __ticl_test_case_##name(                                              \
-        const __TICL_TEST_CONFIG__ *__config, __TICL_TEST_OUTPUT__ *__output); \
-    void __ticl_test_case_proxy_##name(                                        \
-        const __TICL_TEST_CONFIG__ *__config, __TICL_TEST_OUTPUT__ *__output)  \
+    static void ticl_test_case_##name(                                         \
+        const ticl_test_config_ *cfg, ticl_test_output_ *out);                 \
+    static void ticl_test_case_proxy_##name(                                   \
+        const ticl_test_config_ *cfg, ticl_test_output_ *out)                  \
     {                                                                          \
-        __ticl_test_case_##name(__config, __output);                           \
+        ticl_test_case_##name(cfg, out);                                       \
     }                                                                          \
-    void __ticl_test_case_##name(                                              \
-        const __TICL_TEST_CONFIG__ *__config, __TICL_TEST_OUTPUT__ *__output)
+    static void ticl_test_case_##name(                                         \
+        const ticl_test_config_ *cfg, ticl_test_output_ *out)
 
 enum TiclTestColor
 {
@@ -215,7 +212,7 @@ typedef struct
 
     /// enforce colorless output
     int color;
-} __TICL_TEST_CONFIG__;
+} ticl_test_config_;
 
 /// Runs the ticl test case `name`. The argument for this macro is the name of a
 /// prior `TICL_TEST_CASE` call. May only be called from within the
@@ -224,23 +221,42 @@ typedef struct
 /// For usage, see `TICL_TEST_MAIN`.
 #define TICL_RUN_TEST_CASE(_name)                                              \
     do {                                                                       \
-        if (__tc->len >= MAX_TEST_NUM) {                                       \
+        if (tc->len >= MAX_TEST_NUM) {                                         \
             fprintf(stderr,                                                    \
                 "Exceeded max number of tests. MAX_TEST_NUM = %d\n",           \
                 MAX_TEST_NUM);                                                 \
             exit(1);                                                           \
         }                                                                      \
-        __tc->tests[__tc->len++] = (__TICL_TEST__){                            \
-            .name = #_name, .fn = __ticl_test_case_proxy_##_name};             \
+        ticl_test_ t = {.fn = ticl_test_case_proxy_##_name};                   \
+        snprintf(t.name, MAX_TEST_NAME_LEN, "%s%s", tc->prefix, #_name);       \
+        tc->tests[tc->len++] = t;                                              \
     } while (0);
+
+/// Defines a test suite: a group of TICL_RUN_TEST_CASE registrations that a
+/// TICL_TEST_MAIN in another translation unit pulls in via TICL_RUN_TEST_SUITE,
+/// so a single test binary can summarize every suite in one run. Test case
+/// names registered inside a suite are prefixed with the suite name.
+#define TICL_TEST_SUITE(_name)                                                 \
+    void ticl_test_suite_##_name(ticl_test_container_ *tc);                    \
+    void ticl_test_suite_##_name(ticl_test_container_ *tc)
+
+/// Registers the suite `name` (defined with TICL_TEST_SUITE in another
+/// translation unit) into the current TICL_TEST_MAIN. May only be called from
+/// within the TICL_TEST_MAIN macro.
+#define TICL_RUN_TEST_SUITE(_name)                                             \
+    do {                                                                       \
+        extern void ticl_test_suite_##_name(ticl_test_container_ *);           \
+        snprintf(tc->prefix, MAX_TEST_NAME_LEN, "%s.", #_name);                \
+        ticl_test_suite_##_name(tc);                                           \
+    } while (0)
 
 /// Custom main function to run ticl test cases using the TICL_RUN_TEST_CASE
 /// macro.
 #define TICL_TEST_MAIN(...)                                                    \
-    void __ticl_test_proxy_main__(__TICL_TEST_CONTAINER__ *__tc);              \
+    void ticl_test_proxy_main_(ticl_test_container_ *tc);                      \
     int main(void)                                                             \
     {                                                                          \
-        __TICL_TEST_CONFIG__ config = {__VA_ARGS__};                           \
+        ticl_test_config_ config = {__VA_ARGS__};                              \
         int use_color = 0;                                                     \
         printf("color = %d\n", config.color);                                  \
         switch (config.color) {                                                \
@@ -254,8 +270,8 @@ typedef struct
             use_color = 1;                                                     \
         }; break;                                                              \
         }                                                                      \
-        __TICL_TEST_CONTAINER__ tc = {.len = 0};                               \
-        __ticl_test_proxy_main__(&tc);                                         \
+        ticl_test_container_ tc = {.len = 0};                                  \
+        ticl_test_proxy_main_(&tc);                                            \
         printf("\n%s=== STARTING TICL_TEST TESTS ===%s\n\n",                   \
             use_color ? _ticl_test_color_bold_fg : "",                         \
             use_color ? _ticl_test_color_reset : "");                          \
@@ -295,7 +311,7 @@ typedef struct
         }                                                                      \
         return num_fail_tests > 0;                                             \
     }                                                                          \
-    void __ticl_test_proxy_main__(__TICL_TEST_CONTAINER__ *__tc)
+    void ticl_test_proxy_main_(ticl_test_container_ *tc)
 
 // This is where the "user" stuff ends, now come the implementation details
 // === TICL IMPLEMENTATION ===
@@ -315,31 +331,34 @@ typedef struct
 
     /// number of failed assertions
     int fail_assertions;
-} __TICL_TEST_OUTPUT__;
+} ticl_test_output_;
 
 /// Typedef for test functions
-typedef void __TICL_TEST_FN__(
-    const __TICL_TEST_CONFIG__ *, __TICL_TEST_OUTPUT__ *);
+typedef void ticl_test_fn_(const ticl_test_config_ *, ticl_test_output_ *);
 
 /// Container for a ticl test
 typedef struct
 {
-    __TICL_TEST_OUTPUT__ output;
+    ticl_test_output_ output;
     char name[MAX_TEST_NAME_LEN];
-    __TICL_TEST_FN__ *fn;
-} __TICL_TEST__;
+    ticl_test_fn_ *fn;
+} ticl_test_;
 
 /// Container for all tests
 typedef struct
 {
     int len;
-    __TICL_TEST__ tests[MAX_TEST_NUM];
-} __TICL_TEST_CONTAINER__;
+
+    /// name prefix applied to subsequently registered test cases, set by
+    /// TICL_RUN_TEST_SUITE so summaries can tell suites apart
+    char prefix[MAX_TEST_NAME_LEN];
+    ticl_test_ tests[MAX_TEST_NUM];
+} ticl_test_container_;
 
 // === TICL TEST PRINTING ===
-int __TICL_ASSERT_SUCCESS__(const char *const expr,
-    const char *const description, const __TICL_TEST_CONFIG__ *c,
-    __TICL_TEST_OUTPUT__ *o)
+static inline int ticl_test_report_success_(const char *const expr,
+    const char *const description, const ticl_test_config_ *c,
+    ticl_test_output_ *o)
 {
     o->succ_assertions++;
     fprintf(stdout, "[ %sSUCCESS%s ]: %s (%s)\n",
@@ -348,9 +367,9 @@ int __TICL_ASSERT_SUCCESS__(const char *const expr,
     return 0;
 }
 
-int __TICL_ASSERT_FAILURE__(const char *const expr, const char *const file,
-    const int line, const char *const description,
-    const __TICL_TEST_CONFIG__ *c, __TICL_TEST_OUTPUT__ *o)
+static inline int ticl_test_report_failure_(const char *const expr,
+    const char *const file, const int line, const char *const description,
+    const ticl_test_config_ *c, ticl_test_output_ *o)
 {
     o->fail_assertions++;
     fprintf(stderr, "[ %sFAILURE%s ]: %s (%s) ===> assert location: %s:%d\n",

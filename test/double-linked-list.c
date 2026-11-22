@@ -365,7 +365,7 @@ TICL_TEST_CASE(deinit_frees_everything_and_zeroes)
     dlist_int_deinit(&list, a);
 }
 
-TICL_TEST_MAIN()
+TICL_TEST_SUITE(double_linked_list)
 {
     TICL_RUN_TEST_CASE(init_node_sets_data_and_nulls_links);
     TICL_RUN_TEST_CASE(init_node_oom_leaves_output_untouched);

@@ -538,7 +538,7 @@ TICL_TEST_CASE(deinit_nulls_pointer)
     ticl_assert_eq(xs, nullptr, "deinit of a null array is a noop");
 }
 
-TICL_TEST_MAIN()
+TICL_TEST_SUITE(dynarray)
 {
     TICL_RUN_TEST_CASE(init_basic);
     TICL_RUN_TEST_CASE(init_rejects_len_gt_cap);

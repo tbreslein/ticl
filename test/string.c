@@ -466,7 +466,7 @@ TICL_TEST_CASE(append_grows_across_arena_nodes)
     ticl_allocator_arena_deinit(&arena);
 }
 
-TICL_TEST_MAIN()
+TICL_TEST_SUITE(string)
 {
     TICL_RUN_TEST_CASE(string_from_c_string);
     TICL_RUN_TEST_CASE(view_from_string_basic);

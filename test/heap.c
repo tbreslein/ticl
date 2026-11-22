@@ -124,7 +124,7 @@ TICL_TEST_CASE(pop_returns_sorted_order_and_keeps_invariant)
     ticl_assert_eq(ticl_array_len(heap), 0, "heap empty after single pop");
 }
 
-TICL_TEST_MAIN()
+TICL_TEST_SUITE(heap)
 {
     TICL_RUN_TEST_CASE(heapify_orders_unsorted_array);
     TICL_RUN_TEST_CASE(heapify_trivial_sizes);

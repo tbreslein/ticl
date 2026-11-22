@@ -393,7 +393,7 @@ TICL_TEST_CASE(remove_node_by_pointer)
     // removing a node that is not in the list traps via assert
 }
 
-TICL_TEST_MAIN()
+TICL_TEST_SUITE(single_linked_list)
 {
     TICL_RUN_TEST_CASE(init_node_sets_data_and_nulls_next);
     TICL_RUN_TEST_CASE(init_node_oom_leaves_output_untouched);

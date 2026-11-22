@@ -976,7 +976,7 @@ TICL_TEST_CASE(arena_scratch_scoped_macro)
     ticl_allocator_arena_deinit(&arena);
 }
 
-TICL_TEST_MAIN()
+TICL_TEST_SUITE(allocator)
 {
     TICL_RUN_TEST_CASE(libc_alloc_single);
     TICL_RUN_TEST_CASE(libc_alloc_array);

@@ -37,7 +37,7 @@ TICL_TEST_CASE(strings)
 // Inside of this function, you call the test cases you want to run using the
 // TICL_RUN_TEST_CASE macros. You may also pass arguments to this function to
 // configure the tests, as if the argument list was the init list of the
-// __TICL_TEST_CONFIG__ struct defined in ticl's test.h. At the time of writing
+// ticl_test_config_ struct defined in ticl's test.h. At the time of writing
 // this, these are the things you can configure (all default values are 0):
 //
 // - .fail_fast: set this to 1 in order for any test case to return immediately

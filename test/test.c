@@ -1,3 +1,3 @@
 #include "../include/test.h"
 
-int main(void) { puts("hello test"); }
+TICL_TEST_SUITE(test) { (void)tc; }
