@@ -10,8 +10,9 @@
 // requires at least C23
 
 /*
-  Usage example (for a possibly more up-to-date example, check
-ticl/examples/test.c:
+Usage example (for possibly more up-to-date examples, check
+ticl/examples/test.c for a single-TU setup and ticl/examples/test-multi/
+for a multi-TU setup with test suites:
 
   ```c
 #include "../include/test.h"
@@ -74,6 +75,22 @@ TICL_TEST_MAIN()
     TICL_RUN_TEST_CASE(foobar);
 }
 ```
+
+To split tests across translation units (one binary, one summary), define a
+suite per file with TICL_TEST_SUITE and pull it into the main with
+TICL_RUN_TEST_SUITE:
+
+```c
+// math.c
+TICL_TEST_CASE(add_success) { ticl_assert_eq(add(1, 1), 2, "1 + 1 == 2"); }
+
+TICL_TEST_SUITE(math) { TICL_RUN_TEST_CASE(add_success); }
+
+// main.c
+TICL_TEST_MAIN() { TICL_RUN_TEST_SUITE(math); }
+```
+
+A full multi-TU setup lives in ticl/examples/test-multi/.
 */
 
 #pragma once
@@ -246,7 +263,7 @@ typedef struct
 #define TICL_RUN_TEST_SUITE(_name)                                             \
     do {                                                                       \
         extern void ticl_test_suite_##_name(ticl_test_container_ *);           \
-        snprintf(tc->prefix, MAX_TEST_NAME_LEN, "%s.", #_name);                \
+        tc->prefix = #_name ".";                                               \
         ticl_test_suite_##_name(tc);                                           \
     } while (0)
 
@@ -351,14 +368,14 @@ typedef struct
 
     /// name prefix applied to subsequently registered test cases, set by
     /// TICL_RUN_TEST_SUITE so summaries can tell suites apart
-    char prefix[MAX_TEST_NAME_LEN];
+    const char *prefix;
     ticl_test_ tests[MAX_TEST_NUM];
 } ticl_test_container_;
 
 // === TICL TEST PRINTING ===
-static inline int ticl_test_report_success_(const char *const expr,
-    const char *const description, const ticl_test_config_ *c,
-    ticl_test_output_ *o)
+[[maybe_unused]] static inline int ticl_test_report_success_(
+    const char *const expr, const char *const description,
+    const ticl_test_config_ *c, ticl_test_output_ *o)
 {
     o->succ_assertions++;
     fprintf(stdout, "[ %sSUCCESS%s ]: %s (%s)\n",
@@ -367,9 +384,10 @@ static inline int ticl_test_report_success_(const char *const expr,
     return 0;
 }
 
-static inline int ticl_test_report_failure_(const char *const expr,
-    const char *const file, const int line, const char *const description,
-    const ticl_test_config_ *c, ticl_test_output_ *o)
+[[maybe_unused]] static inline int ticl_test_report_failure_(
+    const char *const expr, const char *const file, const int line,
+    const char *const description, const ticl_test_config_ *c,
+    ticl_test_output_ *o)
 {
     o->fail_assertions++;
     fprintf(stderr, "[ %sFAILURE%s ]: %s (%s) ===> assert location: %s:%d\n",

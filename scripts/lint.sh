@@ -9,7 +9,7 @@ if command -v xcrun >/dev/null 2>&1; then
 fi
 
 status=0
-for src in test/*.c examples/*.c; do
+for src in test/*.c examples/*.c examples/test-multi/*.c; do
     # one invocation per file: per-directory .clang-tidy configs (like
     # test/.clang-tidy) are only discovered reliably this way
     # shellcheck disable=SC2086 # CFLAGS and sysroot must word-split

@@ -2,7 +2,7 @@ CFLAGS := -std=c23 -Wall -Wextra -Wpedantic
 BUILD_DIR := build
 
 TEST_SRCS := $(wildcard test/*.c)
-SRCS := include/*.h test/*.c examples/*.c
+SRCS := include/*.h test/*.c examples/*.c examples/test-multi/*.c
 export CFLAGS
 
 .PHONY: all test examples lint format-check format clean
@@ -13,7 +13,7 @@ test:
 	@sh scripts/test.sh test
 
 examples:
-	@sh scripts/test.sh examples
+	@sh scripts/test.sh examples examples/test-multi
 
 lint:
 	@sh scripts/lint.sh
