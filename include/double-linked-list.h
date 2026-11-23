@@ -5,22 +5,27 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-// TODO:
-// implement the array based linked list with the free list that is explained
-// here: https://youtu.be/VW_NUH-6kv0?si=Ypa5N5A3PDBX2QAG&t=1574
-
 /* USAGE:
- * Header template for a double linked list. Unlike the single linked list,
- * this one has an owning struct that tracks head, tail and length:
+ * Header template for a double linked list backed by a compact array with a
+ * free list (design walkthrough: https://youtu.be/VW_NUH-6kv0?t=1574):
  *
  *   typedef struct {
- *       dlist_<T>_node *head; // head->prev is always nullptr
- *       dlist_<T>_node *tail; // tail->next is always nullptr
- *       uint64_t len;
+ *       dlist_<T>_node *data; // backing array, grows on demand
+ *       int64_t data_head_idx; // -1 when the list is empty
+ *       int64_t data_tail_idx; // -1 when the list is empty
+ *       uint64_t data_len;     // live nodes
+ *       int64_t free_head_idx; // free slots, chained via next/prev
+ *       int64_t free_tail_idx;
+ *       uint64_t free_len;
  *   } dlist_<T>;
  *
- * A zero-initialized struct is a valid empty list. Nodes are allocated
- * through any allocator using the TiclAllocator interface.
+ * Nodes are indices into the backing array, not heap allocations: pushes
+ * copy the payload into a slot taken from the free list, and pops and
+ * removes return their slot to the free list for reuse. A zero-initialized
+ * struct is a valid empty list whose backing array is allocated on the
+ * first push; dlist_<T>_init_list preallocates a capacity up front. Node
+ * pointers from the getters point into the backing array and are
+ * invalidated when it grows.
  *
  * Node payloads should just be POD, same as the single linked list.
  *
@@ -36,27 +41,28 @@
  *   dlist_int list = {0}; // zero-init is a valid empty list
  *   dlist_int_push_data_back(&list, 1, allocator);
  *   dlist_int_push_data_front(&list, 0, allocator);
- *   dlist_int_insert_data_at_idx(&list, 42, 1, allocator);
+ *   dlist_int_insert_at_idx(&list, 42, 1, allocator);
  *   int first = dlist_int_get_data_at_idx(&list, 0);
  *   dlist_int_set_at_idx(&list, 99, 2);
  *   dlist_int_reverse(&list);
- *   // pops and removes detach the node and return it; freeing is your job
- *   dlist_int_node *popped = dlist_int_pop_front(&list);
- *   ticl_free(allocator, popped);
+ *   // pops and removes detach the node and return its data; the slot
+ *   // returns to the free list for reuse
+ *   int popped = dlist_int_pop_front(&list);
  *   // O(1) removal when you already hold the node
- *   dlist_int_node *gone = dlist_int_remove_node(&list, list.tail);
- *   ticl_free(allocator, gone);
- *   // frees every node and re-zeroes the list
+ *   int gone =
+ *       dlist_int_remove_node(&list, dlist_int_get_node_ptr_back(&list));
+ *   // frees the backing array and re-zeroes the list
  *   dlist_int_deinit(&list, allocator);
  *
- * The *_data_* functions allocate a node for you and report allocation
- * failure through TiclAllocResult. The *_node_* variants link a node you
- * allocated yourself (via init_node) and cannot fail.
+ * The *_data_* functions copy the data into a slot taken from the free
+ * list and report allocation failure through TiclAllocResult. The *_node_*
+ * variants link a node value you provide and can still fail when the
+ * backing array needs to grow.
  *
- * Semantics: insert_*_at_idx places the new node at idx, shifting the rest
- * back (idx == len appends); idx == 0 pushes front. Pops, remove_at_idx and
- * remove_node return the detached node with next/prev nulled. remove_node
- * is O(1); everything indexed is O(n), but walks start from the nearer end.
+ * Semantics: insert_at_idx places the new node at idx, shifting the rest
+ * back (idx == data_len appends); idx == 0 pushes front. Pops, remove_at_idx
+ * and remove_node return the node's data. remove_node is O(1); everything
+ * indexed is O(n), but walks start from the nearer end.
  * Out-of-range indices, removing a node that is not in the list, and
  * popping an empty list are bugs and trap via assert (compiled out under
  * NDEBUG).
@@ -117,6 +123,9 @@
 #define TICL_DLIST_LINKAGE static inline
 #endif
 
+// TODO: init_list and grow_list are missing from this name mapping, and the
+// #undef list at the bottom has stale get_ptr_* entries, so both exist only
+// under their literal TICL_DLIST_* names instead of dlist_<T>_* ones
 #define TICL_DLIST_init_node TICL_DLIST_IMPL(init_node)
 #define TICL_DLIST_get_node_at_idx TICL_DLIST_IMPL(get_node_at_idx)
 #define TICL_DLIST_get_real_idx TICL_DLIST_IMPL(get_real_idx)
@@ -154,6 +163,11 @@ typedef struct
 {
     TICL_DLIST_NODE_NAME *data;
 
+    // TODO: no capacity is tracked: grow_list uses data_len as the capacity
+    // and then overwrites it. add a data_cap field so the invariant
+    // data_len + free_len == data_cap holds. also pick one link discipline
+    // for the free list: init_list chains it via next, the removes prepend
+    // via prev
     int64_t data_head_idx;
     int64_t data_tail_idx;
     uint64_t data_len;
@@ -252,6 +266,9 @@ void TICL_DLIST_deinit(TICL_DLIST_NAME *x, TiclAllocator allocator);
 
 #else
 
+// TODO: missing return res (callers get garbage), the DECLS_ONLY declaration
+// above has 2 parameters but this takes 3, **x never allocates the struct,
+// and initial_capacity == 0 makes the tail setup write data[-1]
 TICL_DLIST_LINKAGE
 TiclAllocResult TICL_DLIST_init_list(
     TICL_DLIST_NAME **x, uint64_t initial_capacity, TiclAllocator allocator)
@@ -280,6 +297,9 @@ TiclAllocResult TICL_DLIST_init_list(
     (*x)->data[(*x)->free_tail_idx].next = -1;
 }
 
+// TODO: nodes live in the backing array and push_node_* copies by value,
+// so a heap-allocating init_node has no caller anymore; drop it or repurpose
+// it for standalone nodes
 TICL_DLIST_LINKAGE
 TiclAllocResult TICL_DLIST_init_node(
     TICL_DLIST_NODE_NAME **x, TICL_DLIST_T data, TiclAllocator allocator)
@@ -405,6 +425,11 @@ void TICL_DLIST_set_at_idx(
     x->data[real_idx].data = new_data;
 }
 
+// TODO: grow accounting is broken: old_len is the live count, not the
+// capacity; free_len is set to old_len; and data_len is overwritten with
+// the new capacity, corrupting every later count. should be: new_cap =
+// data_cap ? data_cap * 2 : initial; chain the new segment onto the free
+// list; free_len += new_cap - data_cap
 TICL_DLIST_LINKAGE
 TiclAllocResult TICL_DLIST_grow_list(
     TICL_DLIST_NAME *x, TiclAllocator allocator)
@@ -452,6 +477,8 @@ TiclAllocResult TICL_DLIST_push_node_front(
 {
     assert(x);
 
+    // TODO: the grow + take-slot-from-free-head prologue is duplicated in
+    // push_node_back and insert_at_idx; factor it into a take_slot helper
     // if the free list is empty, we need to grow, otherwise, we just replace
     // the first node in the free list
     TiclAllocResult res = {0};
@@ -468,6 +495,9 @@ TiclAllocResult TICL_DLIST_push_node_front(
 
     y.prev = -1;
     y.next = x->data_head_idx;
+    // TODO: on an empty list y.next is -1, so this writes data[-1]; and
+    // data_head_idx is only updated below when the list was empty, so front
+    // pushes never move the head
     x->data[y.next].prev = node_idx;
 
     x->data[node_idx] = y;
@@ -516,6 +546,8 @@ TiclAllocResult TICL_DLIST_push_node_back(
 
     y.prev = x->data_tail_idx;
     y.next = -1;
+    // TODO: same two bugs as push_node_front: data[-1] write on an empty
+    // list, and data_tail_idx only updates when the list was empty
     x->data[y.prev].next = node_idx;
 
     x->data[node_idx] = y;
@@ -553,6 +585,13 @@ TICL_DLIST_T TICL_DLIST_pop_front(TICL_DLIST_NAME *x)
     int64_t new_data_head_idx = x->data[old_data_head_idx].next;
     x->data[new_data_head_idx].prev = -1;
 
+    // TODO: freeing a slot is broken in all four detach functions
+    // (pop_front, pop_back, remove_at_idx, remove_node): data[freed].next
+    // is never set to the old free head, so freed slots keep stale data
+    // chain links and vanish from the free chain; an empty free list
+    // (free_head_idx == -1) causes data[-1] writes; popping the last
+    // element writes data[-1] for the new head. fold the four into one
+    // release_slot helper
     int64_t old_free_head_idx = x->free_head_idx;
     int64_t new_free_head_idx = x->data_head_idx;
     x->data[old_free_head_idx].prev = new_free_head_idx;
@@ -575,6 +614,9 @@ TICL_DLIST_T TICL_DLIST_pop_back(TICL_DLIST_NAME *x)
     assert(x->data_len > 0);
     assert(x->data_tail_idx > -1);
 
+    // TODO: copy-paste corruption: the new tail is taken from .next instead
+    // of .prev, .next is cleared instead of .prev, and data_head_idx is
+    // returned to the free list instead of the old tail
     int64_t old_data_tail_idx = x->data_tail_idx;
     TICL_DLIST_T res = x->data[old_data_tail_idx].data;
 
@@ -605,6 +647,7 @@ TICL_DLIST_T TICL_DLIST_remove_at_idx(TICL_DLIST_NAME *x, uint64_t idx)
         return TICL_DLIST_pop_back(x);
     }
 
+    // TODO: same release_slot bugs as pop_front
     int64_t new_free_head_idx = TICL_DLIST_get_real_idx(x, idx);
     TICL_DLIST_T res = x->data[new_free_head_idx].data;
     int64_t prev = x->data[new_free_head_idx].prev;
@@ -631,6 +674,10 @@ TICL_DLIST_T TICL_DLIST_remove_node(
     assert(x);
     assert(node);
 
+    // TODO: the four-branch idx discovery below reduces to
+    // (node - x->data), and the debug membership walk compares
+    // (data,next,prev) by value, which cannot tell duplicate values apart;
+    // compare &x->data[i] == node instead
 #ifndef NDEBUG
     // membership can't be verified in O(1), so the release path trusts the
     // caller that the node can be found; debug builds walk the list to check
@@ -703,6 +750,9 @@ TiclAllocResult TICL_DLIST_insert_at_idx(TICL_DLIST_NAME *x, TICL_DLIST_T data,
         }
     }
 
+    // TODO: splice is wrong: the new node takes the inhabitant's prev and
+    // next instead of linking in before it, and the prev node's next is
+    // never updated, so the chain breaks and the inhabitant is orphaned
     int64_t current_inhabitant = TICL_DLIST_get_real_idx(x, idx);
     int64_t prev = x->data[current_inhabitant].prev;
     int64_t next = x->data[current_inhabitant].next;
@@ -747,6 +797,9 @@ void TICL_DLIST_reverse(TICL_DLIST_NAME *x)
     x->data_tail_idx = new_tail;
 }
 
+// TODO: frees x (the list struct) instead of x->data (the backing array),
+// leaking the array (and invalid-freeing stack lists), and x = nullptr is
+// dead code on a by-value parameter
 TICL_DLIST_LINKAGE
 void TICL_DLIST_deinit(TICL_DLIST_NAME *x, TiclAllocator allocator)
 {

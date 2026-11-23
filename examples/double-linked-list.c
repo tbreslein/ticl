@@ -9,9 +9,9 @@
 
 static void print_list(const char *label, const dlist_int *list)
 {
-    printf("%s [len %" PRIu64 "]:", label, list->len);
-    for (const dlist_int_node *node = list->head; node; node = node->next) {
-        printf(" %d", node->data);
+    printf("%s [len %" PRIu64 "]:", label, list->data_len);
+    for (int64_t i = list->data_head_idx; i != -1; i = list->data[i].next) {
+        printf(" %d", list->data[i].data);
     }
     putchar('\n');
 }
@@ -29,19 +29,21 @@ int main(void)
 {
     TiclAllocator a = ticl_allocator_libc_init();
 
-    // a zero-initialized struct is a valid empty list
+    // a zero-initialized struct is a valid empty list; the backing array
+    // grows on the first push
     dlist_int list = {0};
     for (int i = 1; i <= 4; i++) {
         die_on_oom(dlist_int_push_data_back(&list, i * 10, a), &list, a);
     }
     print_list("after pushes:  ", &list);
 
-    // both ends are O(1); the *_data_* variants allocate the node for you
+    // both ends are O(1); the *_data_* variants copy the data into a slot
+    // taken from the free list
     die_on_oom(dlist_int_push_data_front(&list, 5, a), &list, a);
     print_list("after front:   ", &list);
 
     // insert places the new node at the index, shifting the rest back
-    die_on_oom(dlist_int_insert_data_at_idx(&list, 99, 2, a), &list, a);
+    die_on_oom(dlist_int_insert_at_idx(&list, 99, 2, a), &list, a);
     print_list("after insert:  ", &list);
 
     // indexed access walks from the nearer end; set works the same way
@@ -49,28 +51,24 @@ int main(void)
     dlist_int_set_at_idx(&list, 42, 2);
     print_list("after set:     ", &list);
 
-    // pops and removes detach the node and return it; freeing is your job
-    dlist_int_node *popped = dlist_int_pop_front(&list);
-    printf("popped front: %d\n", popped->data);
-    ticl_free(a, popped);
-    popped = dlist_int_pop_back(&list);
-    printf("popped back:  %d\n", popped->data);
-    ticl_free(a, popped);
+    // pops detach the node and return its data; the slot returns to the
+    // free list for reuse
+    printf("popped front: %d\n", dlist_int_pop_front(&list));
+    printf("popped back:  %d\n", dlist_int_pop_back(&list));
     print_list("after pops:    ", &list);
 
     // remove_node is O(1) when you already hold the node
-    dlist_int_node *gone = dlist_int_remove_node(&list, list.tail);
-    printf("removed tail: %d\n", gone->data);
-    ticl_free(a, gone);
+    printf("removed tail: %d\n",
+        dlist_int_remove_node(&list, dlist_int_get_node_ptr_back(&list)));
     print_list("after remove:  ", &list);
 
     dlist_int_reverse(&list);
     print_list("after reverse: ", &list);
 
-    // deinit frees every node and re-zeroes the list
+    // deinit frees the backing array and re-zeroes the list
     dlist_int_deinit(&list, a);
-    printf("after deinit:   head == nullptr: %s\n",
-        list.head == nullptr ? "true" : "false");
+    printf("after deinit:   data == nullptr: %s\n",
+        list.data == nullptr ? "true" : "false");
 
     return 0;
 }
