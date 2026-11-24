@@ -6,10 +6,6 @@
 # source in the directory (ticl test suites with one shared summary); other
 # directories build one binary per .c file (standalone programs).
 CFLAGS="${CFLAGS:--std=c23 -Wall -Wextra -Wpedantic}"
-# strict -std=c23 hides MAP_ANONYMOUS in macOS's sys/mman.h
-if [ "$(uname -s)" = Darwin ]; then
-    CFLAGS="$CFLAGS -D_DARWIN_C_SOURCE"
-fi
 
 dirs="$*"
 if [ $# -eq 0 ]; then

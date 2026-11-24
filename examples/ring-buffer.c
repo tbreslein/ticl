@@ -4,6 +4,9 @@
 
 #define _POSIX_C_SOURCE                                                        \
     200809L // before any libc include; ring-buffer.h needs it
+// macOS hides MAP_ANONYMOUS when _POSIX_C_SOURCE is set without this
+// pi-lens-ignore: no-reserved-identifiers
+#define _DARWIN_C_SOURCE
 #define TICL_RING_T int
 #include "../include/ring-buffer.h"
 #include <stdio.h>

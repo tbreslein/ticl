@@ -94,6 +94,13 @@
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
+// macOS hides MAP_ANONYMOUS when _POSIX_C_SOURCE is set without this;
+// harmless elsewhere. feature-test macros are the sanctioned exception
+// pi-lens-ignore: no-reserved-identifiers
+#ifndef _DARWIN_C_SOURCE
+// pi-lens-ignore: no-reserved-identifiers
+#define _DARWIN_C_SOURCE
+#endif
 
 #ifndef RING_BUFFER_HEADER_H
 #define RING_BUFFER_HEADER_H
