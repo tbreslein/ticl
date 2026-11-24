@@ -61,31 +61,6 @@ static uint64_t free_chain_len(const dlist_int *list)
     return n;
 }
 
-TICL_TEST_CASE(init_node_sets_data_and_nulls_links)
-{
-    static uint8_t buf[BUF_SIZE];
-    BUMP(a);
-
-    dlist_int_node *node = nullptr;
-    TiclAllocResult res = dlist_int_init_node(&node, 42, a);
-    ticl_assert_eq(res.err, TiclAllocError_None, "init succeeds");
-    ticl_assert_eq(res.ptr, node, "out ptr is the allocated node");
-    ticl_assert_eq(node->data, 42, "data is set");
-    ticl_assert_eq(node->next, -1, "next is -1");
-    ticl_assert_eq(node->prev, -1, "prev is -1");
-}
-
-TICL_TEST_CASE(init_node_oom_leaves_output_untouched)
-{
-    static uint8_t buf[8];
-    BUMP(a);
-
-    dlist_int_node *node = nullptr;
-    TiclAllocResult res = dlist_int_init_node(&node, 42, a);
-    ticl_assert_eq(res.err, TiclAllocError_OOM, "tiny buffer errors");
-    ticl_assert_eq(node, nullptr, "out ptr untouched on error");
-}
-
 TICL_TEST_CASE(push_front_and_back_on_empty_list)
 {
     static uint8_t buf[BUF_SIZE];
@@ -165,18 +140,17 @@ TICL_TEST_CASE(push_data_oom_leaves_list_untouched)
     BUMP(a);
 
     dlist_int list = {0};
+    const int64_t data_head = list.data_head_idx;
     const int64_t free_head = list.free_head_idx;
     const uint64_t free_len = list.free_len;
     TiclAllocResult res = dlist_int_push_data_front(&list, 1, a);
     ticl_assert_eq(res.err, TiclAllocError_OOM, "tiny buffer errors");
-    ticl_assert_eq(dlist_int_get_node_ptr_front(&list)->prev, -1,
-        "list untouched on error");
+    ticl_assert_eq(list.data_head_idx, data_head, "list untouched on error");
     ticl_assert_eq(list.data_len, 0, "len untouched on error");
 
     res = dlist_int_insert_at_idx(&list, 1, 0, a);
     ticl_assert_eq(res.err, TiclAllocError_OOM, "tiny buffer errors");
-    ticl_assert_eq(dlist_int_get_node_ptr_front(&list)->prev, -1,
-        "list untouched on error");
+    ticl_assert_eq(list.data_head_idx, data_head, "list untouched on error");
     ticl_assert_eq(
         list.free_head_idx, free_head, "free head untouched on error");
     ticl_assert_eq(list.free_len, free_len, "free_len untouched on error");
@@ -223,11 +197,7 @@ TICL_TEST_CASE(init_list_sets_up_full_free_list)
     dlist_int list = {0};
     dlist_int *plist =
         &list; // init_list fills the list via a pointer-to-pointer
-    // shortcut: init_list bypasses the prefix paste in the header (the
-    // TICL_DLIST_init_list name mapping is missing), so it only exists under
-    // its literal name; switch to dlist_int_init_list once the header is
-    // fixed
-    TiclAllocResult res = TICL_DLIST_init_list(&plist, 4, a);
+    TiclAllocResult res = dlist_int_init_list(&plist, 4, a);
     ticl_assert_eq(res.err, TiclAllocError_None, "init succeeds");
     ticl_assert_eq(list.data_len, 0, "no live nodes");
     ticl_assert_eq(list.free_len, 4, "the whole capacity starts free");
@@ -248,7 +218,7 @@ TICL_TEST_CASE(push_consumes_from_free_head)
 
     dlist_int list = {0};
     dlist_int *plist = &list;
-    TICL_DLIST_init_list(&plist, 4, a);
+    dlist_int_init_list(&plist, 4, a);
 
     dlist_int_push_data_back(&list, 10, a);
     dlist_int_push_data_back(&list, 20, a);
@@ -270,7 +240,7 @@ TICL_TEST_CASE(pop_returns_slot_to_free_head)
 
     dlist_int list = {0};
     dlist_int *plist = &list;
-    TICL_DLIST_init_list(&plist, 4, a);
+    dlist_int_init_list(&plist, 4, a);
     dlist_int_push_data_back(&list, 10, a);
     dlist_int_push_data_back(&list, 20, a);
     dlist_int_push_data_back(&list, 30, a);
@@ -293,7 +263,7 @@ TICL_TEST_CASE(freed_slots_get_reused)
 
     dlist_int list = {0};
     dlist_int *plist = &list;
-    TICL_DLIST_init_list(&plist, 4, a);
+    dlist_int_init_list(&plist, 4, a);
     dlist_int_push_data_back(&list, 10, a);
     dlist_int_push_data_back(&list, 20, a);
     dlist_int_push_data_back(&list, 30, a);
@@ -494,7 +464,9 @@ TICL_TEST_CASE(reverse_swaps_order_and_ends)
 
     dlist_int list = {0};
     dlist_int_reverse(&list);
-    ticl_assert_eq(list.data_head_idx, -1, "reversing an empty list is a noop");
+    // the ends of an empty list are unspecified (0 on zero-init, -1 after
+    // init_list or popping to empty); data_len == 0 marks emptiness
+    ticl_assert_eq(list.data_len, 0, "reversing an empty list is a noop");
 
     build_list(&list, 1, a);
     dlist_int_reverse(&list);
@@ -550,8 +522,6 @@ TICL_TEST_CASE(deinit_frees_everything_and_zeroes)
 
 TICL_TEST_SUITE(double_linked_list)
 {
-    TICL_RUN_TEST_CASE(init_node_sets_data_and_nulls_links);
-    TICL_RUN_TEST_CASE(init_node_oom_leaves_output_untouched);
     TICL_RUN_TEST_CASE(push_front_and_back_on_empty_list);
     TICL_RUN_TEST_CASE(push_front_prepends_and_links_both_ways);
     TICL_RUN_TEST_CASE(push_back_appends_and_links_both_ways);

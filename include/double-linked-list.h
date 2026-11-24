@@ -123,10 +123,8 @@
 #define TICL_DLIST_LINKAGE static inline
 #endif
 
-// TODO: init_list and grow_list are missing from this name mapping, and the
-// #undef list at the bottom has stale get_ptr_* entries, so both exist only
-// under their literal TICL_DLIST_* names instead of dlist_<T>_* ones
-#define TICL_DLIST_init_node TICL_DLIST_IMPL(init_node)
+#define TICL_DLIST_init_list TICL_DLIST_IMPL(init_list)
+#define TICL_DLIST_grow_list TICL_DLIST_IMPL(grow_list)
 #define TICL_DLIST_get_node_at_idx TICL_DLIST_IMPL(get_node_at_idx)
 #define TICL_DLIST_get_real_idx TICL_DLIST_IMPL(get_real_idx)
 #define TICL_DLIST_get_data_at_idx TICL_DLIST_IMPL(get_data_at_idx)
@@ -163,11 +161,8 @@ typedef struct
 {
     TICL_DLIST_NODE_NAME *data;
 
-    // TODO: no capacity is tracked: grow_list uses data_len as the capacity
-    // and then overwrites it. add a data_cap field so the invariant
-    // data_len + free_len == data_cap holds. also pick one link discipline
-    // for the free list: init_list chains it via next, the removes prepend
-    // via prev
+    // NOTE: data_len + free_len must always == the capacity of the backing
+    // array
     int64_t data_head_idx;
     int64_t data_tail_idx;
     uint64_t data_len;
@@ -181,11 +176,7 @@ typedef struct
 
 TICL_DLIST_LINKAGE
 TiclAllocResult TICL_DLIST_init_list(
-    TICL_DLIST_NAME **x, TiclAllocator allocator);
-
-TICL_DLIST_LINKAGE
-TiclAllocResult TICL_DLIST_init_node(
-    TICL_DLIST_NODE_NAME **x, TICL_DLIST_T data, TiclAllocator allocator);
+    TICL_DLIST_NAME **x, uint64_t initial_capacity, TiclAllocator allocator);
 
 TICL_DLIST_LINKAGE
 uint64_t TICL_DLIST_get_real_idx(TICL_DLIST_NAME *x, uint64_t idx);
@@ -235,7 +226,7 @@ TiclAllocResult TICL_DLIST_push_data_front(
 
 TICL_DLIST_LINKAGE
 TiclAllocResult TICL_DLIST_push_node_back(
-    TICL_DLIST_NAME *x, TICL_DLIST_NODE_NAME y, TiclAllTiclAllocator allocator);
+    TICL_DLIST_NAME *x, TICL_DLIST_NODE_NAME y, TiclAllocator allocator);
 
 TICL_DLIST_LINKAGE
 TiclAllocResult TICL_DLIST_push_data_back(
@@ -266,9 +257,6 @@ void TICL_DLIST_deinit(TICL_DLIST_NAME *x, TiclAllocator allocator);
 
 #else
 
-// TODO: missing return res (callers get garbage), the DECLS_ONLY declaration
-// above has 2 parameters but this takes 3, **x never allocates the struct,
-// and initial_capacity == 0 makes the tail setup write data[-1]
 TICL_DLIST_LINKAGE
 TiclAllocResult TICL_DLIST_init_list(
     TICL_DLIST_NAME **x, uint64_t initial_capacity, TiclAllocator allocator)
@@ -295,24 +283,7 @@ TiclAllocResult TICL_DLIST_init_list(
     }
     (*x)->data[(*x)->free_tail_idx].prev = initial_capacity - 2;
     (*x)->data[(*x)->free_tail_idx].next = -1;
-}
 
-// TODO: nodes live in the backing array and push_node_* copies by value,
-// so a heap-allocating init_node has no caller anymore; drop it or repurpose
-// it for standalone nodes
-TICL_DLIST_LINKAGE
-TiclAllocResult TICL_DLIST_init_node(
-    TICL_DLIST_NODE_NAME **x, TICL_DLIST_T data, TiclAllocator allocator)
-{
-    TiclAllocResult res = ticl_alloc(allocator, TICL_DLIST_NODE_NAME);
-    if (res.err != TiclAllocError_None) {
-        return res;
-    }
-
-    *x = res.ptr;
-    (*x)->data = data;
-    (*x)->next = -1;
-    (*x)->prev = -1;
     return res;
 }
 
@@ -425,49 +396,71 @@ void TICL_DLIST_set_at_idx(
     x->data[real_idx].data = new_data;
 }
 
-// TODO: grow accounting is broken: old_len is the live count, not the
-// capacity; free_len is set to old_len; and data_len is overwritten with
-// the new capacity, corrupting every later count. should be: new_cap =
-// data_cap ? data_cap * 2 : initial; chain the new segment onto the free
-// list; free_len += new_cap - data_cap
 TICL_DLIST_LINKAGE
 TiclAllocResult TICL_DLIST_grow_list(
     TICL_DLIST_NAME *x, TiclAllocator allocator)
 {
     TiclAllocResult res = {0};
 
-    uint64_t old_len = x->data_len;
-    uint64_t new_len;
+    uint64_t old_cap = x->data_len + x->free_len;
+    uint64_t new_cap;
 
     // handle x being empty
-    if (old_len != 0) {
-        new_len = old_len * 2;
+    if (old_cap != 0) {
+        new_cap = old_cap * 2;
     } else {
-        new_len = 1;
+        // let's leave a bit of head room so the next push doesn't realloc again
+        new_cap = 4;
     }
 
-    res = allocator.m->realloc(allocator.self, x->data, old_len, new_len,
+    res = allocator.m->realloc(allocator.self, x->data,
+        ticl_calc_size(sizeof(TICL_DLIST_NODE_NAME), old_cap),
+        ticl_calc_size(sizeof(TICL_DLIST_NODE_NAME), new_cap),
         alignof(TICL_DLIST_NODE_NAME));
     if (res.err != TiclAllocError_None) {
         return res;
     }
     x->data = res.ptr;
 
-    x->free_head_idx = old_len;
-    x->data[old_len].prev = -1;
-    x->data[old_len].next = old_len + 1;
+    x->free_head_idx = old_cap;
+    x->data[old_cap].prev = -1;
+    x->data[old_cap].next = old_cap + 1;
 
-    for (uint64_t i = old_len + 1; i < new_len - 1; i++) {
+    for (uint64_t i = old_cap + 1; i < new_cap - 1; i++) {
         x->data[i].prev = i - 1;
         x->data[i].next = i + 1;
     }
 
-    x->free_tail_idx = new_len - 1;
-    x->data[new_len - 1].prev = new_len - 2;
-    x->data[new_len - 1].next = -1;
-    x->free_len = old_len;
-    x->data_len = new_len;
+    x->free_tail_idx = new_cap - 1;
+    x->data[new_cap - 1].prev = new_cap - 2;
+    x->data[new_cap - 1].next = -1;
+    x->free_len = new_cap - x->data_len;
 
+    return res;
+}
+
+TICL_DLIST_LINKAGE
+TiclAllocResult TICL_DLIST__take_from_free_head(TICL_DLIST_NAME *x,
+    TICL_DLIST_NODE_NAME y, int64_t *new_node_idx, TiclAllocator allocator)
+{
+    TiclAllocResult res = {0};
+    if (x->free_len == 0) {
+        res = TICL_DLIST_grow_list(x, allocator);
+        if (res.err != TiclAllocError_None) {
+            goto cleanup;
+        }
+    }
+
+    *new_node_idx = x->free_head_idx;
+    int64_t new_free_head = x->data[*new_node_idx].next;
+    if (new_free_head > -1) {
+        x->data[new_free_head].prev = -1;
+    }
+
+    x->data[*new_node_idx] = y;
+    x->free_head_idx = new_free_head;
+
+cleanup:
     return res;
 }
 
@@ -477,38 +470,28 @@ TiclAllocResult TICL_DLIST_push_node_front(
 {
     assert(x);
 
-    // TODO: the grow + take-slot-from-free-head prologue is duplicated in
-    // push_node_back and insert_at_idx; factor it into a take_slot helper
-    // if the free list is empty, we need to grow, otherwise, we just replace
-    // the first node in the free list
+    // emptiness is data_len == 0. a zero-init list stores 0 in the ends,
+    // an init_list'd list -1, so those sentinels can't be trusted here
+    bool was_empty = x->data_len == 0;
+    y.prev = -1;
+    y.next = was_empty ? -1 : x->data_head_idx;
+
     TiclAllocResult res = {0};
-    if (x->free_len == 0) {
-        res = TICL_DLIST_grow_list(x, allocator);
-        if (res.err != TiclAllocError_None) {
-            goto cleanup;
-        }
+    int64_t new_node_idx;
+    res = TICL_DLIST__take_from_free_head(x, y, &new_node_idx, allocator);
+    if (res.err != TiclAllocError_None) {
+        goto cleanup;
     }
 
-    int64_t node_idx = x->free_head_idx;
-    int64_t new_free_head = x->data[node_idx].next;
-    x->data[new_free_head].prev = -1;
-
-    y.prev = -1;
-    y.next = x->data_head_idx;
-    // TODO: on an empty list y.next is -1, so this writes data[-1]; and
-    // data_head_idx is only updated below when the list was empty, so front
-    // pushes never move the head
-    x->data[y.next].prev = node_idx;
-
-    x->data[node_idx] = y;
-    x->free_head_idx = new_free_head;
+    if (was_empty) {
+        x->data_tail_idx = new_node_idx;
+    } else {
+        x->data[y.next].prev = new_node_idx;
+    }
 
     x->data_len++;
     x->free_len--;
-
-    if (x->data_len == 1) {
-        x->data_head_idx = node_idx;
-    }
+    x->data_head_idx = new_node_idx;
 
 cleanup:
     return res;
@@ -528,37 +511,27 @@ TiclAllocResult TICL_DLIST_push_node_back(
 {
     assert(x);
 
-    // if the free list is empty, we need to grow, otherwise, we just
-    // replace the first node in the free list
+    // see push_node_front: emptiness is data_len == 0
+    bool was_empty = x->data_len == 0;
+    y.prev = was_empty ? -1 : x->data_tail_idx;
+    y.next = -1;
+
     TiclAllocResult res = {0};
-    if (x->free_len == 0) {
-        res = TICL_DLIST_grow_list(x, allocator);
-        if (res.err != TiclAllocError_None) {
-            goto cleanup;
-        }
+    int64_t new_node_idx;
+    res = TICL_DLIST__take_from_free_head(x, y, &new_node_idx, allocator);
+    if (res.err != TiclAllocError_None) {
+        goto cleanup;
     }
 
-    // NOTE: both push_back and push_front methods always push to the front of
-    // the free list
-    int64_t node_idx = x->free_head_idx;
-    int64_t new_free_head = x->data[node_idx].next;
-    x->data[new_free_head].prev = -1;
-
-    y.prev = x->data_tail_idx;
-    y.next = -1;
-    // TODO: same two bugs as push_node_front: data[-1] write on an empty
-    // list, and data_tail_idx only updates when the list was empty
-    x->data[y.prev].next = node_idx;
-
-    x->data[node_idx] = y;
-    x->free_head_idx = new_free_head;
+    if (was_empty) {
+        x->data_head_idx = new_node_idx;
+    } else {
+        x->data[y.prev].next = new_node_idx;
+    }
 
     x->data_len++;
     x->free_len--;
-
-    if (x->data_len == 1) {
-        x->data_tail_idx = node_idx;
-    }
+    x->data_tail_idx = new_node_idx;
 
 cleanup:
     return res;
@@ -572,99 +545,64 @@ TiclAllocResult TICL_DLIST_push_data_back(
     return TICL_DLIST_push_node_back(x, new_node, allocator);
 }
 
+static TICL_DLIST_T remove_at_real_idx(TICL_DLIST_NAME *x, int64_t real_idx)
+{
+    TICL_DLIST_T res = x->data[real_idx].data;
+    int64_t prev = x->data[real_idx].prev;
+    int64_t next = x->data[real_idx].next;
+
+    if (prev > -1) {
+        x->data[prev].next = next;
+    } else {
+        x->data_head_idx = next;
+    }
+
+    if (next > -1) {
+        x->data[next].prev = prev;
+    } else {
+        x->data_tail_idx = prev;
+    }
+
+    x->data[real_idx] =
+        (TICL_DLIST_NODE_NAME){.next = x->free_head_idx, .prev = -1};
+
+    if (x->free_head_idx > -1) {
+        x->data[x->free_head_idx].prev = real_idx;
+    } else {
+        x->free_tail_idx = real_idx;
+    }
+    x->free_head_idx = real_idx;
+
+    x->data_len--;
+    x->free_len++;
+
+    return res;
+}
+
 TICL_DLIST_LINKAGE
 TICL_DLIST_T TICL_DLIST_pop_front(TICL_DLIST_NAME *x)
 {
     assert(x);
     assert(x->data_len > 0);
     assert(x->data_head_idx > -1);
-
-    int64_t old_data_head_idx = x->data_head_idx;
-    TICL_DLIST_T res = x->data[old_data_head_idx].data;
-
-    int64_t new_data_head_idx = x->data[old_data_head_idx].next;
-    x->data[new_data_head_idx].prev = -1;
-
-    // TODO: freeing a slot is broken in all four detach functions
-    // (pop_front, pop_back, remove_at_idx, remove_node): data[freed].next
-    // is never set to the old free head, so freed slots keep stale data
-    // chain links and vanish from the free chain; an empty free list
-    // (free_head_idx == -1) causes data[-1] writes; popping the last
-    // element writes data[-1] for the new head. fold the four into one
-    // release_slot helper
-    int64_t old_free_head_idx = x->free_head_idx;
-    int64_t new_free_head_idx = x->data_head_idx;
-    x->data[old_free_head_idx].prev = new_free_head_idx;
-
-    x->free_head_idx = x->data_head_idx;
-    x->data_head_idx = new_data_head_idx;
-
-    x->data[old_data_head_idx].data = (TICL_DLIST_T){0};
-    x->data_len--;
-    x->free_len++;
-
-    return res;
+    return remove_at_real_idx(x, x->data_head_idx);
 }
 
 TICL_DLIST_LINKAGE
 TICL_DLIST_T TICL_DLIST_pop_back(TICL_DLIST_NAME *x)
 {
-
     assert(x);
     assert(x->data_len > 0);
     assert(x->data_tail_idx > -1);
-
-    // TODO: copy-paste corruption: the new tail is taken from .next instead
-    // of .prev, .next is cleared instead of .prev, and data_head_idx is
-    // returned to the free list instead of the old tail
-    int64_t old_data_tail_idx = x->data_tail_idx;
-    TICL_DLIST_T res = x->data[old_data_tail_idx].data;
-
-    int64_t new_data_tail_idx = x->data[old_data_tail_idx].next;
-    x->data[new_data_tail_idx].next = -1;
-
-    int64_t old_free_head_idx = x->free_head_idx;
-    int64_t new_free_head_idx = x->data_head_idx;
-    x->data[old_free_head_idx].prev = new_free_head_idx;
-
-    x->free_head_idx = x->data_head_idx;
-    x->data_head_idx = new_data_tail_idx;
-
-    x->data[old_data_tail_idx].data = (TICL_DLIST_T){0};
-    x->data_len--;
-    x->free_len++;
-
-    return res;
+    return remove_at_real_idx(x, x->data_tail_idx);
 }
 
 TICL_DLIST_LINKAGE
 TICL_DLIST_T TICL_DLIST_remove_at_idx(TICL_DLIST_NAME *x, uint64_t idx)
 {
-    if (idx == 0) {
-        return TICL_DLIST_pop_front(x);
-    }
-    if (idx == x->data_len - 1) {
-        return TICL_DLIST_pop_back(x);
-    }
-
-    // TODO: same release_slot bugs as pop_front
-    int64_t new_free_head_idx = TICL_DLIST_get_real_idx(x, idx);
-    TICL_DLIST_T res = x->data[new_free_head_idx].data;
-    int64_t prev = x->data[new_free_head_idx].prev;
-    int64_t next = x->data[new_free_head_idx].next;
-
-    x->data[prev].next = next;
-    x->data[next].prev = prev;
-
-    int64_t old_free_head_idx = x->free_head_idx;
-    x->data[old_free_head_idx].prev = new_free_head_idx;
-    x->data[new_free_head_idx].next = old_free_head_idx;
-
-    x->data[new_free_head_idx].data = (TICL_DLIST_T){0};
-    x->data_len--;
-    x->free_len++;
-
-    return res;
+    assert(x);
+    assert(x->data_len > 0);
+    return remove_at_real_idx(x, TICL_DLIST_get_real_idx(x, idx));
 }
 
 TICL_DLIST_LINKAGE
@@ -674,17 +612,12 @@ TICL_DLIST_T TICL_DLIST_remove_node(
     assert(x);
     assert(node);
 
-    // TODO: the four-branch idx discovery below reduces to
-    // (node - x->data), and the debug membership walk compares
-    // (data,next,prev) by value, which cannot tell duplicate values apart;
-    // compare &x->data[i] == node instead
 #ifndef NDEBUG
     // membership can't be verified in O(1), so the release path trusts the
     // caller that the node can be found; debug builds walk the list to check
     bool found = false;
     for (int64_t i = x->data_head_idx; i != -1; i = x->data[i].next) {
-        if (x->data[i].data == node->data && x->data[i].next == node->next &&
-            x->data[i].prev == node->prev) {
+        if (&x->data[i] == node) {
             found = true;
             break;
         }
@@ -692,40 +625,10 @@ TICL_DLIST_T TICL_DLIST_remove_node(
     assert(found);
 #endif
 
-    int64_t new_free_head_idx;
-    if (node->next == node->prev && node->next == -1) {
-        // this is the only node in the list
-        new_free_head_idx = x->data_head_idx;
-    } else if (node->prev == -1) {
-        // this is the head of the list
-        new_free_head_idx = x->data_head_idx;
-    } else if (node->next == -1) {
-        // this is the tail of the list
-        new_free_head_idx = x->data_tail_idx;
-    } else {
-        // this is some inner node, so we just ask its neighbour for the idx
-        new_free_head_idx = x->data[node->prev].next;
-    }
-
-    // TODO: this is basically the same code as in the other remove function.
-    // they only differ in how new_free_head_idx is obtained.
-
-    TICL_DLIST_T res = x->data[new_free_head_idx].data;
-    int64_t prev = x->data[new_free_head_idx].prev;
-    int64_t next = x->data[new_free_head_idx].next;
-
-    x->data[prev].next = next;
-    x->data[next].prev = prev;
-
-    int64_t old_free_head_idx = x->free_head_idx;
-    x->data[old_free_head_idx].prev = new_free_head_idx;
-    x->data[new_free_head_idx].next = old_free_head_idx;
-
-    x->data[new_free_head_idx].data = (TICL_DLIST_T){0};
-    x->data_len--;
-    x->free_len++;
-
-    return res;
+    // NOTE: with node and x->data both being pointers into the same array,
+    // `node - x->data` gives you the number of elements between them and thus
+    // the real index of `node`
+    return remove_at_real_idx(x, node - x->data);
 }
 
 TICL_DLIST_LINKAGE
@@ -742,30 +645,24 @@ TiclAllocResult TICL_DLIST_insert_at_idx(TICL_DLIST_NAME *x, TICL_DLIST_T data,
         return TICL_DLIST_push_node_back(
             x, (TICL_DLIST_NODE_NAME){.data = data}, allocator);
     }
+
     TiclAllocResult res = {0};
-    if (x->free_len == 0) {
-        res = TICL_DLIST_grow_list(x, allocator);
-        if (res.err != TiclAllocError_None) {
-            goto cleanup;
-        }
+    int64_t new_node_idx;
+    res = TICL_DLIST__take_from_free_head(
+        x, (TICL_DLIST_NODE_NAME){.data = data}, &new_node_idx, allocator);
+    if (res.err != TiclAllocError_None) {
+        goto cleanup;
     }
 
-    // TODO: splice is wrong: the new node takes the inhabitant's prev and
-    // next instead of linking in before it, and the prev node's next is
-    // never updated, so the chain breaks and the inhabitant is orphaned
     int64_t current_inhabitant = TICL_DLIST_get_real_idx(x, idx);
     int64_t prev = x->data[current_inhabitant].prev;
-    int64_t next = x->data[current_inhabitant].next;
-
-    int64_t new_node_idx = x->free_head_idx;
-    int64_t new_free_head_idx = x->data[x->free_head_idx].next;
-    x->data[new_free_head_idx].prev = -1;
 
     x->data[new_node_idx].data = data;
     x->data[new_node_idx].prev = prev;
-    x->data[new_node_idx].next = next;
+    x->data[new_node_idx].next = current_inhabitant;
 
     x->data[current_inhabitant].prev = new_node_idx;
+    x->data[prev].next = new_node_idx;
 
     x->data_len++;
     x->free_len--;
@@ -778,6 +675,11 @@ TICL_DLIST_LINKAGE
 void TICL_DLIST_reverse(TICL_DLIST_NAME *x)
 {
     assert(x);
+
+    // an empty list may still carry a zero-init head of 0 with data == NULL
+    if (x->data_len == 0) {
+        return;
+    }
 
     int64_t current_idx = x->data_head_idx;
     int64_t next_idx;
@@ -797,30 +699,29 @@ void TICL_DLIST_reverse(TICL_DLIST_NAME *x)
     x->data_tail_idx = new_tail;
 }
 
-// TODO: frees x (the list struct) instead of x->data (the backing array),
-// leaking the array (and invalid-freeing stack lists), and x = nullptr is
-// dead code on a by-value parameter
 TICL_DLIST_LINKAGE
 void TICL_DLIST_deinit(TICL_DLIST_NAME *x, TiclAllocator allocator)
 {
     assert(x);
-    ticl_free(allocator, x);
+    ticl_free_n(allocator, x->data, x->data_len + x->free_len);
     *x = (TICL_DLIST_NAME){0};
-    x = nullptr;
 }
 
 #endif
 
 #undef TICL_DLIST_init_list
-#undef TICL_DLIST_init_node
+#undef TICL_DLIST_grow_list
 #undef TICL_DLIST_get_real_idx
-#undef TICL_DLIST_get_node_at_idx
 #undef TICL_DLIST_get_data_at_idx
 #undef TICL_DLIST_get_data_front
 #undef TICL_DLIST_get_data_back
-#undef TICL_DLIST_get_ptr_at_idx
-#undef TICL_DLIST_get_ptr_front
-#undef TICL_DLIST_get_ptr_back
+#undef TICL_DLIST_get_data_ptr_at_idx
+#undef TICL_DLIST_get_data_ptr_front
+#undef TICL_DLIST_get_data_ptr_back
+#undef TICL_DLIST_get_node_at_idx
+#undef TICL_DLIST_get_node_ptr_at_idx
+#undef TICL_DLIST_get_node_ptr_front
+#undef TICL_DLIST_get_node_ptr_back
 #undef TICL_DLIST_set_at_idx
 #undef TICL_DLIST_push_node_front
 #undef TICL_DLIST_push_data_front
