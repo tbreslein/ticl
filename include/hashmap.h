@@ -38,7 +38,10 @@
  * allocates, so it is the only one that can fail. get returns a pointer
  * INTO the entries array: it is invalidated by any put that grows (and by
  * remove). remove returns whether the key existed. Keys and values are POD
- * and stored by value, like the other modules.
+ * and stored by value, like the other modules. init preallocates a
+ * capacity up front and must be called on a zero-init map
+ * (entries == nullptr); calling it on a live map leaks the old entries
+ * array.
  *
  * Optional defines before including:
  *   TICL_HMAP_EQ         key equality, default (a) == (b)
@@ -133,8 +136,10 @@ typedef struct
 typedef struct
 {
     TICL_HMAP_ENTRY_NAME *entries;
+
     // always a power of two
     uint64_t cap;
+
     // number of live entries
     uint64_t len;
 } TICL_HMAP_NAME;
@@ -142,14 +147,14 @@ typedef struct
 #ifdef TICL_HMAP_DECLS_ONLY
 
 TICL_HMAP_LINKAGE
-TiclAllocError TICL_HMAP_init(
+TiclAllocResult TICL_HMAP_init(
     TICL_HMAP_NAME *m, uint64_t min_cap, TiclAllocator allocator);
 
 TICL_HMAP_LINKAGE
 void TICL_HMAP_deinit(TICL_HMAP_NAME *m, TiclAllocator allocator);
 
 TICL_HMAP_LINKAGE
-TiclAllocError TICL_HMAP_put(TICL_HMAP_NAME *m, TICL_HMAP_K key,
+TiclAllocResult TICL_HMAP_put(TICL_HMAP_NAME *m, TICL_HMAP_K key,
     TICL_HMAP_V value, TiclAllocator allocator);
 
 TICL_HMAP_LINKAGE
@@ -161,23 +166,97 @@ bool TICL_HMAP_remove(TICL_HMAP_NAME *m, TICL_HMAP_K key);
 #else
 
 TICL_HMAP_LINKAGE
-TiclAllocError TICL_HMAP_init(
-    TICL_HMAP_NAME *m, uint64_t min_cap, TiclAllocator allocator)
+TiclAllocResult TICL_HMAP_init(
+    TICL_HMAP_NAME *m, uint64_t n, TiclAllocator allocator)
 {
-    // TODO: round min_cap up to a power of two (min 8 is plenty), alloc the
-    // entries array, zero it (TiclHmapSlotEmpty == 0)
+    assert(m);
+    assert(m->entries == nullptr);
+    TiclAllocResult res = {0};
+
+    // round up min_cap to the next power of two by bit smearing:
+    // `or` the number with itself rightshifted by increasing numbers of two in
+    // order to "fill up" all bits lower than the most significant ones with 1.
+    // for example, for an 8bit integer `n`, we would do
+    //
+    // ```
+    // n--;
+    // n |= n >> 1;
+    // n |= n >> 2;
+    // n |= n >> 4;
+    // ```
+    //
+    // which would turn a binary number like
+    // `0b0010_1100`
+    // into
+    // `0b0011_1111`
+    //
+    // now we add +1 to make the number flip to the next power of two
+    //
+    // `0b0011_1111 + 1 = 0b0100_0000`
+    //
+    // since we are using 64bit integers here, we perform that smear up to a
+    // right shift of 32.
+
+    if (n <= 1) {
+        n = 2;
+    } else if (n > ((uint64_t)1 << 63)) {
+        res.err = TiclAllocError_Overflow;
+        goto cleanup;
+    } else {
+        n--;
+        n |= n >> 1;
+        n |= n >> 2;
+        n |= n >> 4;
+        n |= n >> 8;
+        n |= n >> 16;
+        n |= n >> 32;
+        n += 1;
+    }
+
+    res = ticl_alloc_n(allocator, TICL_HMAP_ENTRY_NAME, n);
+    if (res.err != TiclAllocError_None)
+        goto cleanup;
+
+    m->entries = res.ptr;
+    m->cap = n;
+    m->len = 0;
+
+cleanup:
+    return res;
 }
 
 TICL_HMAP_LINKAGE
 void TICL_HMAP_deinit(TICL_HMAP_NAME *m, TiclAllocator allocator)
 {
-    // TODO: free the entries array and re-zero the struct
+    assert(m);
+    ticl_free_n(allocator, m->entries, m->cap);
+    *m = (TICL_HMAP_NAME){0};
 }
 
 TICL_HMAP_LINKAGE
-TiclAllocError TICL_HMAP_put(TICL_HMAP_NAME *m, TICL_HMAP_K key,
+TiclAllocResult TICL_HMAP_put(TICL_HMAP_NAME *m, TICL_HMAP_K key,
     TICL_HMAP_V value, TiclAllocator allocator)
 {
+    assert(m);
+    TiclAllocResult res = {0};
+
+    // keep a load factor of about 0.7
+    if ((m->len + 1) * 10 > m->cap * 7) {
+        // grow first
+    }
+
+    uint64_t initial_idx = TICL_HMAP_HASH(key) & (m->cap - 1);
+    for (uint64_t i = initial_idx; i < m->cap; i++) {
+        if (m->entries[i].state == TiclHmapSlotEmpty) {
+            m->entries[i] = (TICL_HMAP_ENTRY_NAME){
+                .key = key, .value = value, .state = TiclHmapSlotOccupied};
+            goto cleanup;
+        }
+    }
+
+cleanup:
+    return res;
+
     // TODO: upsert. Grow (rehash into a doubled table) when
     // (len + 1) * 10 > cap * 7, i.e. load factor 0.7. Probe linearly from
     // TICL_HMAP_HASH(key) & (cap - 1), comparing occupied slots with
