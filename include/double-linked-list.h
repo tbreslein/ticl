@@ -11,12 +11,12 @@
  *
  *   typedef struct {
  *       dlist_<T>_node *data; // backing array, grows on demand
- *       int64_t data_head_idx; // -1 when the list is empty
- *       int64_t data_tail_idx; // -1 when the list is empty
+ *       int64_t data_head_idx; // chain ends; both unspecified when the
+ *       int64_t data_tail_idx; // list is empty (emptiness is data_len == 0)
  *       uint64_t data_len;     // live nodes
  *       int64_t free_head_idx; // free slots, chained via next/prev
  *       int64_t free_tail_idx;
- *       uint64_t free_len;
+ *       uint64_t free_len;     // invariant: data_len + free_len == capacity
  *   } dlist_<T>;
  *
  * Nodes are indices into the backing array, not heap allocations: pushes
@@ -36,7 +36,7 @@
  * generated function names:
  *
  *   #define TICL_DLIST_T int
- *   #include "ticl/double-linked-list.h" // generates dlist_int_init_node, ...
+ *   #include "ticl/double-linked-list.h" // generates dlist_int_init_list, ...
  *
  *   dlist_int list = {0}; // zero-init is a valid empty list
  *   dlist_int_push_data_back(&list, 1, allocator);
