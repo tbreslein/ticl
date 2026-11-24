@@ -22,8 +22,11 @@
  * Available allocators: libc (malloc/free), bump (caller-provided buffer),
  * bump scratch, arena (growable, via mmap/VirtualAlloc), arena scratch.
  *
- * All allocations are zero-initialized. Bump and arena keep their unused
- * span zeroed (fresh OS mappings are already zero, init and resets memset)
+ * Contract for custom implementations of the interface: alloc must return
+ * zero-initialized memory, and realloc must zero any bytes it grows by
+ * while preserving the old bytes; free may be a no-op. ticl's own
+ * allocators honor the zeroing: bump and arena keep their unused span
+ * zeroed (fresh OS mappings are already zero, init and resets memset)
  * instead of zeroing per allocation, so a reset pays one memset over the
  * reclaimed span.
  *
@@ -53,6 +56,8 @@ typedef struct
     TiclAllocError err;
 } TiclAllocResult;
 
+// implementers: alloc must return zero-initialized memory, and realloc
+// must zero any bytes it grows by; free may be a no-op (see bump/arena)
 struct __TiclAllocatorInterface
 {
     TiclAllocResult (*alloc)(void *self, uint64_t size, uint64_t align);
@@ -154,6 +159,10 @@ typedef struct
     void *new_ptr = realloc(ptr, new_size);
     if (new_ptr == nullptr) {
         return (TiclAllocResult){ptr, TiclAllocError_OOM};
+    }
+    // realloc does not zero the grown tail; the interface contract does
+    if (new_size > old_size) {
+        memset((uint8_t *)new_ptr + old_size, 0, new_size - old_size);
     }
     return (TiclAllocResult){new_ptr, TiclAllocError_None};
 }
