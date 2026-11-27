@@ -63,6 +63,7 @@
 
 #include "allocator.h"
 #include <assert.h>
+#include <stdint.h>
 
 #define TICL_IMAP_IMPL(word) TICL_IMAP_COMB1(TICL_IMAP_PREFIX, word)
 #define TICL_IMAP_COMB1(pre, word) TICL_IMAP_COMB2(pre, word)
@@ -117,23 +118,23 @@ typedef struct
 
 typedef struct
 {
-    TICL_IMAP_ENTRY_NAME *entries; // slot i holds key min_key + i
-    uint64_t cap;                  // number of slots
-    uint64_t len;                  // live entries
-    int64_t min_key;               // key of slot 0
+    TICL_IMAP_ENTRY_NAME *_entries; // slot i holds key min_key + i
+    uint64_t cap;                   // number of slots
+    uint64_t len;                   // live entries
+    int64_t min_key;                // key of slot 0
 } TICL_IMAP_NAME;
 
 #ifdef TICL_IMAP_DECLS_ONLY
 
 TICL_IMAP_LINKAGE
-TiclAllocError TICL_IMAP_init(
+TiclAllocResult TICL_IMAP_init(
     TICL_IMAP_NAME *m, int64_t min_key, uint64_t cap, TiclAllocator allocator);
 
 TICL_IMAP_LINKAGE
 void TICL_IMAP_deinit(TICL_IMAP_NAME *m, TiclAllocator allocator);
 
 TICL_IMAP_LINKAGE
-TiclAllocError TICL_IMAP_put(
+TiclAllocResult TICL_IMAP_put(
     TICL_IMAP_NAME *m, int64_t key, TICL_IMAP_V value, TiclAllocator allocator);
 
 TICL_IMAP_LINKAGE
@@ -149,24 +150,40 @@ bool TICL_IMAP_remove(TICL_IMAP_NAME *m, int64_t key);
 #else
 
 TICL_IMAP_LINKAGE
-TiclAllocError TICL_IMAP_init(
+TiclAllocResult TICL_IMAP_init(
     TICL_IMAP_NAME *m, int64_t min_key, uint64_t cap, TiclAllocator allocator)
 {
-    // TODO: alloc `cap` entries (min 1), zero them (TiclImapSlotEmpty == 0),
-    // set min_key. Entries are direct-indexed: slot i holds key min_key + i,
-    // index = (uint64_t)(key - min_key).
+    assert(m);
+    assert(m->_entries == nullptr);
+    TiclAllocResult res = {0};
+    cap = cap == 0 ? 1 : cap;
+
+    res = ticl_alloc_n(allocator, TICL_IMAP_ENTRY_NAME, cap);
+    if (res.err != TiclAllocError_None)
+        goto cleanup;
+
+    m->_entries = res.ptr;
+    m->min_key = min_key;
+    m->cap = cap;
+    m->len = 0;
+
+cleanup:
+    return res;
 }
 
 TICL_IMAP_LINKAGE
 void TICL_IMAP_deinit(TICL_IMAP_NAME *m, TiclAllocator allocator)
 {
-    // TODO: free the entries array and re-zero the struct
+    assert(m);
+    ticl_free_n(allocator, m->_entries, m->cap);
+    *m = (TICL_IMAP_NAME){0};
 }
 
 TICL_IMAP_LINKAGE
-TiclAllocError TICL_IMAP_put(
+TiclAllocResult TICL_IMAP_put(
     TICL_IMAP_NAME *m, int64_t key, TICL_IMAP_V value, TiclAllocator allocator)
 {
+    assert(m);
     // TODO: upsert, growing to cover the key. On a zero-init map, establish
     // the range around the key (min_key = key, small initial cap). Key above
     // the range: realloc with a doubled-until-covers cap, zero the new tail.
@@ -178,24 +195,57 @@ TICL_IMAP_LINKAGE
 bool TICL_IMAP_put_within_bounds(
     TICL_IMAP_NAME *m, int64_t key, TICL_IMAP_V value)
 {
-    // TODO: upsert WITHOUT growing: false when key is outside
-    // [min_key, min_key + cap), otherwise write the slot and return true.
-    // Never allocates.
+    assert(m);
+    bool res = false;
+    int64_t idx = key - m->min_key;
+    if (idx < 0 || (uint64_t)idx >= m->cap)
+        goto cleanup;
+
+    TICL_IMAP_ENTRY_NAME *entry = &m->_entries[idx];
+    m->len += entry->state == TiclImapSlotEmpty;
+    *entry =
+        (TICL_IMAP_ENTRY_NAME){.value = value, .state = TiclImapSlotOccupied};
+    res = true;
+
+cleanup:
+    return res;
 }
 
 TICL_IMAP_LINKAGE
 TICL_IMAP_V *TICL_IMAP_get(TICL_IMAP_NAME *m, int64_t key)
 {
-    // TODO: bounds check, then return &entry->value when the slot is
-    // occupied, nullptr otherwise (out of range == absent)
+    assert(m);
+    TICL_IMAP_V *res = nullptr;
+    int64_t idx = key - m->min_key;
+    if (idx < 0 || (uint64_t)idx >= m->cap)
+        goto cleanup;
+
+    TICL_IMAP_ENTRY_NAME *entry = &m->_entries[idx];
+    if (entry->state == TiclImapSlotOccupied)
+        res = &entry->value;
+
+cleanup:
+    return res;
 }
 
 TICL_IMAP_LINKAGE
 bool TICL_IMAP_remove(TICL_IMAP_NAME *m, int64_t key)
 {
-    // TODO: bounds check, clear the slot's state when occupied, return
-    // whether it was. Direct indexing: no probe run to repair, just mark
-    // TiclImapSlotEmpty and decrement len.
+    assert(m);
+    bool res = false;
+    int64_t idx = key - m->min_key;
+    if (idx < 0 || (uint64_t)idx >= m->cap)
+        goto cleanup;
+
+    TICL_IMAP_ENTRY_NAME *entry = &m->_entries[idx];
+    if (entry->state == TiclImapSlotOccupied) {
+        res = true;
+        *entry = (TICL_IMAP_ENTRY_NAME){0};
+        m->len--;
+    }
+
+cleanup:
+    return res;
 }
 
 #endif
