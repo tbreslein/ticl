@@ -204,6 +204,8 @@ void TICL_HEAP_IMPL(_sift_up)(TICL_HEAP_T *x, uint64_t i)
     x[i] = hole;
 }
 
+/// Appends data and sifts it up, restoring the heap invariant. Takes a
+/// TICL_HEAP_T** because the underlying dynarray may realloc and move.
 TICL_HEAP_LINKAGE
 TiclAllocResult TICL_HEAP_push(
     TICL_HEAP_T **x, TICL_HEAP_T data, TiclAllocator allocator)
@@ -219,6 +221,8 @@ TiclAllocResult TICL_HEAP_push(
     return res;
 }
 
+/// Removes and returns the root (the element cmp ranks lowest), sifting
+/// the new root down. Popping an empty heap traps via assert.
 TICL_HEAP_LINKAGE
 TICL_HEAP_T TICL_HEAP_pop(TICL_HEAP_T *x)
 {
@@ -238,6 +242,8 @@ TICL_HEAP_T TICL_HEAP_pop(TICL_HEAP_T *x)
     return root;
 }
 
+/// Returns a pointer to the root without removing it, or nullptr when the
+/// heap is empty. Invalidated by push/pop.
 TICL_HEAP_LINKAGE
 TICL_HEAP_T *TICL_HEAP_peek(TICL_HEAP_T *x)
 {
@@ -245,6 +251,8 @@ TICL_HEAP_T *TICL_HEAP_peek(TICL_HEAP_T *x)
     return ticl_array_len(x) > 0 ? &x[0] : nullptr;
 }
 
+/// Turns any dynarray of the same T into a heap in O(n). Unordered fills
+/// via push_back are fine as input.
 TICL_HEAP_LINKAGE
 void TICL_HEAP_heapify(TICL_HEAP_T *x)
 {

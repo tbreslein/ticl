@@ -14,10 +14,10 @@
  * The buffer is a plain array plus a thin wrapper struct:
  *
  *   typedef struct {
- *       T *items;      // the primary mapping; items[cap..2cap) mirrors it
- *       uint64_t cap;
- *       uint64_t len;
- *       uint64_t head; // read offset; the tail is (head + len) % cap
+ *       T *_items;     // the primary mapping; _items[_cap..2_cap) mirrors it
+ *       uint64_t _cap;
+ *       uint64_t len;  // live elements; the size query
+ *       uint64_t _head; // read offset; the tail is (_head + len) % _cap
  *   } ringbuf_<T>;
  *
  * Template header design was copied from:
@@ -69,6 +69,10 @@
  * newest element into the gap. peek/pop on an empty buffer, out-of-range
  * indices, and consuming more than len are bugs and trap via assert
  * (compiled out under NDEBUG). Not thread-safe.
+ *
+ * Convention: struct fields starting with _ are internal bookkeeping
+ * (moving _head by hand breaks the mirror indexing); len is the size
+ * query. Everything else goes through the functions.
  *
  * Optional defines before including:
  *   TICL_RING_NAME       wrapper type name, default ringbuf_<TICL_RING_T>;
@@ -257,14 +261,18 @@ cleanup:
 #define TICL_RING_read_slice TICL_RING_IMPL(read_slice)
 #define TICL_RING_consume TICL_RING_IMPL(consume)
 
+/// The buffer wrapper; the struct sketch in the USAGE block above names
+/// the fields.
 typedef struct
 {
-    TICL_RING_T *items; // the primary mapping
-    uint64_t cap;
+    TICL_RING_T *_items; // the primary mapping
+    uint64_t _cap;
     uint64_t len;
-    uint64_t head; // read offset; the tail is (head + len) % cap
+    uint64_t _head; // read offset; the tail is (_head + len) % _cap
 } TICL_RING_NAME;
 
+/// A contiguous borrowed window into the buffer, returned by
+/// write_slice/read_slice. Invalidated by anything that moves the data.
 typedef struct
 {
     TICL_RING_T *data;
@@ -332,6 +340,9 @@ void TICL_RING_consume(TICL_RING_NAME *rb, uint64_t n);
 
 #else
 
+/// mmaps the mirrored buffer with room for at least min_cap elements
+/// (page-rounded). Optional: push_* and reserve mmap lazily without it.
+/// Reports mmap failure as TiclAllocError_OOM.
 TICL_RING_LINKAGE
 TiclAllocError TICL_RING_init(TICL_RING_NAME *rb, uint64_t min_cap)
 {
@@ -349,29 +360,36 @@ TiclAllocError TICL_RING_init(TICL_RING_NAME *rb, uint64_t min_cap)
     if (items == nullptr)
         return TiclAllocError_OOM;
 
-    rb->items = items;
-    rb->cap = bytes / sizeof(TICL_RING_T);
+    rb->_items = items;
+    rb->_cap = bytes / sizeof(TICL_RING_T);
     rb->len = 0;
-    rb->head = 0;
+    rb->_head = 0;
     return TiclAllocError_None;
 }
 
+/// Unmaps both views and resets the buffer to zero-init. No-op on a
+/// zero-init buffer.
 TICL_RING_LINKAGE
 void TICL_RING_deinit(TICL_RING_NAME *rb)
 {
     // zero-init is still a valid empty buffer
-    if (rb->items != nullptr) {
-        ticl__ring_unmap_mirrored(rb->items, rb->cap * sizeof(TICL_RING_T));
+    if (rb->_items != nullptr) {
+        ticl__ring_unmap_mirrored(rb->_items, rb->_cap * sizeof(TICL_RING_T));
         *rb = (TICL_RING_NAME){0};
     }
 }
 
+/// len == 0.
 TICL_RING_LINKAGE
 bool TICL_RING_is_empty(TICL_RING_NAME *rb) { return rb->len == 0; }
 
+/// len == cap; the next push would grow. Pre-check with this if you'd
+/// rather avoid the growth.
 TICL_RING_LINKAGE
-bool TICL_RING_is_full(TICL_RING_NAME *rb) { return rb->len == rb->cap; }
+bool TICL_RING_is_full(TICL_RING_NAME *rb) { return rb->len == rb->_cap; }
 
+/// Ensures room for n more elements, growing (doubling, page-rounded)
+/// when needed. Sizes near UINT64_MAX report TiclAllocError_Overflow.
 TICL_RING_LINKAGE
 TiclAllocError TICL_RING_reserve(TICL_RING_NAME *rb, uint64_t n)
 {
@@ -384,15 +402,15 @@ TiclAllocError TICL_RING_reserve(TICL_RING_NAME *rb, uint64_t n)
         return TiclAllocError_Overflow;
 
     // enough space already?
-    if (n <= rb->cap - rb->len)
+    if (n <= rb->_cap - rb->len)
         return TiclAllocError_None;
 
     // zero-init buffer: just init
-    if (rb->items == nullptr)
+    if (rb->_items == nullptr)
         return TICL_RING_init(rb, n);
 
     // grow: double the current capacity, but at least fit len + n
-    uint64_t new_cap = rb->cap * 2;
+    uint64_t new_cap = rb->_cap * 2;
     while (new_cap < rb->len + n)
         new_cap *= 2;
 
@@ -410,17 +428,18 @@ TiclAllocError TICL_RING_reserve(TICL_RING_NAME *rb, uint64_t n)
     if (new_items == nullptr)
         return TiclAllocError_OOM;
 
-    // the mirror makes the live window contiguous at items[head..head+len), so
-    // one memcpy moves everything. head resets to 0 in the new buffer
-    memcpy(new_items, rb->items + rb->head, rb->len * sizeof(TICL_RING_T));
-    ticl__ring_unmap_mirrored(rb->items, rb->cap * sizeof(TICL_RING_T));
+    // the mirror makes the live window contiguous at _items[_head.._head+len),
+    // so one memcpy moves everything. _head resets to 0 in the new buffer
+    memcpy(new_items, rb->_items + rb->_head, rb->len * sizeof(TICL_RING_T));
+    ticl__ring_unmap_mirrored(rb->_items, rb->_cap * sizeof(TICL_RING_T));
 
-    rb->items = new_items;
-    rb->cap = bytes / sizeof(TICL_RING_T);
-    rb->head = 0;
+    rb->_items = new_items;
+    rb->_cap = bytes / sizeof(TICL_RING_T);
+    rb->_head = 0;
     return TiclAllocError_None;
 }
 
+/// Pushes data at the front (new oldest element), O(1); grows when full.
 TICL_RING_LINKAGE
 TiclAllocError TICL_RING_push_front(TICL_RING_NAME *rb, TICL_RING_T data)
 {
@@ -430,12 +449,13 @@ TiclAllocError TICL_RING_push_front(TICL_RING_NAME *rb, TICL_RING_T data)
         return err;
 
     // move head one slot back; reserve ensure that cap > 0;
-    rb->head = rb->head == 0 ? rb->cap - 1 : rb->head - 1;
-    rb->items[rb->head] = data;
+    rb->_head = rb->_head == 0 ? rb->_cap - 1 : rb->_head - 1;
+    rb->_items[rb->_head] = data;
     rb->len++;
     return TiclAllocError_None;
 }
 
+/// Pushes data at the back (new newest element), O(1); grows when full.
 TICL_RING_LINKAGE
 TiclAllocError TICL_RING_push_back(TICL_RING_NAME *rb, TICL_RING_T data)
 {
@@ -444,77 +464,91 @@ TiclAllocError TICL_RING_push_back(TICL_RING_NAME *rb, TICL_RING_T data)
     if (err != TiclAllocError_None)
         return err;
 
-    rb->items[rb->head + rb->len] = data;
+    rb->_items[rb->_head + rb->len] = data;
     rb->len++;
     return TiclAllocError_None;
 }
 
+/// Removes and returns the oldest element, O(1). Popping an empty buffer
+/// traps via assert.
 TICL_RING_LINKAGE
 TICL_RING_T TICL_RING_pop_front(TICL_RING_NAME *rb)
 {
     assert(!TICL_RING_is_empty(rb));
-    TICL_RING_T data = rb->items[rb->head];
+    TICL_RING_T data = rb->_items[rb->_head];
     // keep head within [0, cap)
-    rb->head = (rb->head + 1) % rb->cap;
+    rb->_head = (rb->_head + 1) % rb->_cap;
     rb->len--;
     return data;
 }
 
+/// Removes and returns the newest element, O(1). Popping an empty buffer
+/// traps via assert.
 TICL_RING_LINKAGE
 TICL_RING_T TICL_RING_pop_back(TICL_RING_NAME *rb)
 {
     assert(!TICL_RING_is_empty(rb));
     // just decrement len and return the item there; don't zero it.
     rb->len--;
-    return rb->items[rb->head + rb->len];
+    return rb->_items[rb->_head + rb->len];
 }
 
+/// The oldest element without removing it. Empty buffer traps via assert.
 TICL_RING_LINKAGE
 TICL_RING_T TICL_RING_peek_front(TICL_RING_NAME *rb)
 {
     assert(!TICL_RING_is_empty(rb));
-    return rb->items[rb->head];
+    return rb->_items[rb->_head];
 }
 
+/// The newest element without removing it. Empty buffer traps via assert.
 TICL_RING_LINKAGE
 TICL_RING_T TICL_RING_peek_back(TICL_RING_NAME *rb)
 {
     assert(!TICL_RING_is_empty(rb));
-    return rb->items[rb->head + rb->len - 1];
+    return rb->_items[rb->_head + rb->len - 1];
 }
 
+/// The element at logical idx (0 is the oldest). Out-of-bounds idx traps
+/// via assert.
 TICL_RING_LINKAGE
 TICL_RING_T TICL_RING_get_at_idx(TICL_RING_NAME *rb, uint64_t idx)
 {
     assert(idx < rb->len);
-    return rb->items[rb->head + idx];
+    return rb->_items[rb->_head + idx];
 }
 
+/// Overwrites the element at logical idx (0 is the oldest). Out-of-bounds
+/// idx traps via assert.
 TICL_RING_LINKAGE
 void TICL_RING_set_at_idx(TICL_RING_NAME *rb, TICL_RING_T data, uint64_t idx)
 {
     assert(idx < rb->len);
-    rb->items[rb->head + idx] = data;
+    rb->_items[rb->_head + idx] = data;
 }
 
+/// Removes the element at logical idx, keeping the order of the rest,
+/// O(n). Out-of-bounds idx traps via assert.
 TICL_RING_LINKAGE
 TICL_RING_T TICL_RING_remove_stable_at_idx(TICL_RING_NAME *rb, uint64_t idx)
 {
     assert(idx < rb->len);
-    TICL_RING_T data = rb->items[rb->head + idx];
-    memmove(rb->items + rb->head + idx, rb->items + rb->head + idx + 1,
+    TICL_RING_T data = rb->_items[rb->_head + idx];
+    memmove(rb->_items + rb->_head + idx, rb->_items + rb->_head + idx + 1,
         (rb->len - idx - 1) * sizeof(TICL_RING_T));
     rb->len--;
     return data;
 }
 
+/// Removes the element at logical idx in O(1) by moving the newest
+/// element into the gap (does not keep order). Out-of-bounds idx traps.
 TICL_RING_LINKAGE
 TICL_RING_T TICL_RING_swap_remove_at_idx(TICL_RING_NAME *rb, uint64_t idx)
 {
     assert(idx < rb->len);
-    TICL_RING_T data = rb->items[rb->head + idx];
+    TICL_RING_T data = rb->_items[rb->_head + idx];
     rb->len--;
-    rb->items[rb->head + idx] = rb->items[rb->head + rb->len];
+    rb->_items[rb->_head + idx] = rb->_items[rb->_head + rb->len];
     return data;
 }
 
@@ -537,11 +571,11 @@ TICL_RING_T TICL_RING_swap_remove_at_idx(TICL_RING_NAME *rb, uint64_t idx)
 TICL_RING_LINKAGE
 TICL_RING_SLICE_NAME TICL_RING_write_slice(TICL_RING_NAME *rb)
 {
-    // the free window items[head+len .. head+cap) is always contiguous, no
-    // matter where the head is actually sitting
+    // the free window _items[_head+len .. _head+_cap) is always contiguous,
+    // no matter where the head is actually sitting
     return (TICL_RING_SLICE_NAME){
-        .data = rb->items + rb->head + rb->len,
-        .len = rb->cap - rb->len,
+        .data = rb->_items + rb->_head + rb->len,
+        .len = rb->_cap - rb->len,
     };
 }
 
@@ -554,7 +588,7 @@ TICL_RING_SLICE_NAME TICL_RING_write_slice(TICL_RING_NAME *rb)
 TICL_RING_LINKAGE
 void TICL_RING_commit(TICL_RING_NAME *rb, uint64_t n)
 {
-    assert(n <= rb->cap - rb->len);
+    assert(n <= rb->_cap - rb->len);
     rb->len += n;
 }
 
@@ -575,7 +609,7 @@ TICL_RING_LINKAGE
 TICL_RING_SLICE_NAME TICL_RING_read_slice(TICL_RING_NAME *rb)
 {
     return (TICL_RING_SLICE_NAME){
-        .data = rb->items + rb->head,
+        .data = rb->_items + rb->_head,
         .len = rb->len,
     };
 }
@@ -589,8 +623,8 @@ TICL_RING_LINKAGE
 void TICL_RING_consume(TICL_RING_NAME *rb, uint64_t n)
 {
     assert(n <= rb->len);
-    assert(rb->cap > 0);
-    rb->head = (rb->head + n) % rb->cap;
+    assert(rb->_cap > 0);
+    rb->_head = (rb->_head + n) % rb->_cap;
     rb->len -= n;
 }
 

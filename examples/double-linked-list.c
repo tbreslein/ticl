@@ -10,8 +10,8 @@
 static void print_list(const char *label, const dlist_int *list)
 {
     printf("%s [len %" PRIu64 "]:", label, list->data_len);
-    for (int64_t i = list->data_head_idx; i != -1; i = list->data[i].next) {
-        printf(" %d", list->data[i].data);
+    for (int64_t i = list->_data_head_idx; i != -1; i = list->_data[i]._next) {
+        printf(" %d", list->_data[i].data);
     }
     putchar('\n');
 }
@@ -68,7 +68,7 @@ int main(void)
     // deinit frees the backing array and re-zeroes the list
     dlist_int_deinit(&list, a);
     printf("after deinit:   data == nullptr: %s\n",
-        list.data == nullptr ? "true" : "false");
+        list._data == nullptr ? "true" : "false");
 
     return 0;
 }

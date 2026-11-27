@@ -62,6 +62,9 @@
  * deinit only nulls the pointer; their memory is reclaimed wholesale via
  * their reset/deinit functions.
  *
+ * Convention: struct fields starting with _ (the array header) are
+ * internal; read len/cap through the ticl_array_len/cap macros.
+ *
  * Optional defines before including:
  *   TICL_ARRAY_NAME       base name, default array_<TICL_ARRAY_T>; the default
  *                         only works when TICL_ARRAY_T is a single identifier
@@ -88,18 +91,22 @@
 #include <stdint.h>
 #include <string.h>
 
+/// The bookkeeping header living immediately before an array's items;
+/// accessed via ticl_array_header (never allocated by hand).
 typedef struct
 {
-    uint64_t len;
-    uint64_t cap;
+    uint64_t _len;
+    uint64_t _cap;
 } TiclArrayHeader;
 
-// ticl_array_header doesn't perform a null check, so be careful.
-// ticl_array_len/cap evaluate `a` multiple times: only pass plain variables,
-// never expressions with side effects (function calls, i++, ...)
+/// Header of array `a`. No null check; `a` must be a live array.
+/// len/cap evaluate `a` multiple times: only pass plain variables, never
+/// expressions with side effects (function calls, i++, ...)
 #define ticl_array_header(a) ((TiclArrayHeader *)(a) - 1)
-#define ticl_array_len(a) ((a) != nullptr ? ticl_array_header((a))->len : 0)
-#define ticl_array_cap(a) ((a) != nullptr ? ticl_array_header((a))->cap : 0)
+/// Number of elements in `a`; 0 for nullptr.
+#define ticl_array_len(a) ((a) != nullptr ? ticl_array_header((a))->_len : 0)
+/// Capacity of `a`; 0 for nullptr.
+#define ticl_array_cap(a) ((a) != nullptr ? ticl_array_header((a))->_cap : 0)
 
 #define TICL_ARRAY_IMPL(word) TICL_ARRAY_COMB1(TICL_ARRAY_PREFIX, word)
 #define TICL_ARRAY_COMB1(pre, word) TICL_ARRAY_COMB2(pre, word)
@@ -110,8 +117,8 @@ static inline uint8_t *_ticl_array_set_header_and_array(
 {
     TiclArrayHeader *header =
         (TiclArrayHeader *)(base_ptr + offset - sizeof(TiclArrayHeader));
-    header->len = len;
-    header->cap = cap;
+    header->_len = len;
+    header->_cap = cap;
     return base_ptr + offset;
 }
 
@@ -240,6 +247,9 @@ TICL_ARRAY_T TICL_ARRAY_slice_at(TICL_SLICE_NAME s, uint64_t i);
 
 #else
 
+/// Allocates an array with the given len and cap. Takes a TICL_ARRAY_T**
+/// because it writes the new buffer pointer through it. len > cap is an
+/// error (Overflow).
 TICL_ARRAY_LINKAGE
 TiclAllocResult TICL_ARRAY_init(
     TICL_ARRAY_T **a, uint64_t len, uint64_t cap, TiclAllocator allocator)
@@ -277,6 +287,9 @@ TiclAllocResult TICL_ARRAY_init(
     return (TiclAllocResult){*a, TiclAllocError_None};
 }
 
+/// Frees the whole allocation (header included) and nulls *a. No-op on
+/// nullptr. With bump/arena allocators free is a no-op, so this only nulls
+/// the pointer.
 TICL_ARRAY_LINKAGE
 void TICL_ARRAY_deinit(TICL_ARRAY_T **a, TiclAllocator allocator)
 {
@@ -290,26 +303,31 @@ void TICL_ARRAY_deinit(TICL_ARRAY_T **a, TiclAllocator allocator)
     TiclArrayLayout layout = _ticl_array_layout(alignof(TICL_ARRAY_T));
     uint8_t *base =
         (uint8_t *)header - (layout.offset - sizeof(TiclArrayHeader));
-    uint64_t size = header->cap * sizeof(TICL_ARRAY_T) + layout.offset;
+    uint64_t size = header->_cap * sizeof(TICL_ARRAY_T) + layout.offset;
     allocator.m->free(allocator.self, base, size, layout.align);
     *a = nullptr;
 }
 
+/// Sets len to 0, keeping the capacity for reuse. Items are not wiped.
 TICL_ARRAY_LINKAGE
 void TICL_ARRAY_clear(TICL_ARRAY_T *a)
 {
     TiclArrayHeader *header = ticl_array_header(a);
-    header->len = 0;
+    header->_len = 0;
 }
 
+/// Like clear, but also zeroes the items (for types holding pointers, you
+/// will have to make sure you're not leaking memory here).
 TICL_ARRAY_LINKAGE
 void TICL_ARRAY_clear_zeroed(TICL_ARRAY_T *a)
 {
     TiclArrayHeader *header = ticl_array_header(a);
-    memset(a, 0, header->len * sizeof(TICL_ARRAY_T));
-    header->len = 0;
+    memset(a, 0, header->_len * sizeof(TICL_ARRAY_T));
+    header->_len = 0;
 }
 
+/// Grows to exactly the given capacity; never shrinks and is a no-op when
+/// the capacity already suffices. May realloc and move the buffer.
 TICL_ARRAY_LINKAGE
 TiclAllocResult TICL_ARRAY_ensure_capacity_exact(
     TICL_ARRAY_T **a, uint64_t capacity, TiclAllocator allocator)
@@ -319,7 +337,7 @@ TiclAllocResult TICL_ARRAY_ensure_capacity_exact(
     }
 
     TiclArrayHeader *header = ticl_array_header(*a);
-    if (capacity <= header->cap) {
+    if (capacity <= header->_cap) {
         // never shrinks; shrinking would be a separate operation
         return (TiclAllocResult){*a, TiclAllocError_None};
     }
@@ -332,14 +350,14 @@ TiclAllocResult TICL_ARRAY_ensure_capacity_exact(
     }
 
     // the len must be saved before the realloc since the header may move
-    uint64_t len = header->len;
+    uint64_t len = header->_len;
 
     // realloc the whole allocation starting from its base pointer, which
     // lives (layout.offset - sizeof(TiclArrayHeader)) bytes in front of the
     // header
     uint8_t *base =
         (uint8_t *)header - (layout.offset - sizeof(TiclArrayHeader));
-    uint64_t old_size = header->cap * sizeof(TICL_ARRAY_T) + layout.offset;
+    uint64_t old_size = header->_cap * sizeof(TICL_ARRAY_T) + layout.offset;
     TiclAllocResult res = allocator.m->realloc(allocator.self, base, old_size,
         items_size + layout.offset, layout.align);
 
@@ -352,6 +370,8 @@ TiclAllocResult TICL_ARRAY_ensure_capacity_exact(
     return (TiclAllocResult){*a, TiclAllocError_None};
 }
 
+/// Grows geometrically (doubling) but at least to min_capacity. May
+/// realloc and move the buffer, invalidating slices and saved pointers.
 TICL_ARRAY_LINKAGE
 TiclAllocResult TICL_ARRAY_ensure_capacity(
     TICL_ARRAY_T **a, uint64_t min_capacity, TiclAllocator allocator)
@@ -379,6 +399,8 @@ TiclAllocResult TICL_ARRAY_ensure_capacity(
     return (TiclAllocResult){*a, TiclAllocError_None};
 }
 
+/// Appends item, growing (doubling) when full. Takes a TICL_ARRAY_T**
+/// because growth may realloc and move the buffer.
 TICL_ARRAY_LINKAGE
 TiclAllocResult TICL_ARRAY_push_back(
     TICL_ARRAY_T **a, TICL_ARRAY_T item, TiclAllocator allocator)
@@ -388,9 +410,9 @@ TiclAllocResult TICL_ARRAY_push_back(
     }
 
     TiclArrayHeader *header = ticl_array_header(*a);
-    if (header->len >= header->cap) {
+    if (header->_len >= header->_cap) {
         // double the capacity, but start at 1 for empty arrays
-        uint64_t new_cap = header->cap > 0 ? header->cap * 2 : 1;
+        uint64_t new_cap = header->_cap > 0 ? header->_cap * 2 : 1;
         TiclAllocResult res =
             TICL_ARRAY_ensure_capacity_exact(a, new_cap, allocator);
         if (res.err != TiclAllocError_None) {
@@ -400,49 +422,60 @@ TiclAllocResult TICL_ARRAY_push_back(
         header = ticl_array_header(*a);
     }
 
-    (*a)[header->len] = item;
-    header->len += 1;
+    (*a)[header->_len] = item;
+    header->_len += 1;
     return (TiclAllocResult){*a, TiclAllocError_None};
 }
 
+/// Removes and returns the last element, zeroing the vacated slot.
+/// Popping an empty array is a bug and traps via assert.
 TICL_ARRAY_LINKAGE
 TICL_ARRAY_T TICL_ARRAY_pop_back(TICL_ARRAY_T *a)
 {
     TiclArrayHeader *header = ticl_array_header(a);
-    assert(header->len > 0);
-    TICL_ARRAY_T current_item = a[header->len - 1];
+    assert(header->_len > 0);
+    TICL_ARRAY_T current_item = a[header->_len - 1];
 
-    memset(&a[--header->len], 0, sizeof(TICL_ARRAY_T));
+    memset(&a[--header->_len], 0, sizeof(TICL_ARRAY_T));
 
     return current_item;
 }
 
+/// Removes the element at i, keeping the order of the rest, O(n). Returns
+/// it and zeroes the vacated tail slot. Out-of-bounds idx traps via assert.
 TICL_ARRAY_LINKAGE
-TICL_ARRAY_T TICL_ARRAY_remove_stable_at_idx(TICL_ARRAY_T *a, uint64_t i)
+TICL_ARRAY_T TICL_ARRAY_remove_stable_at_idx(TICL_ARRAY_T *a, uint64_t idx)
 {
     TiclArrayHeader *header = ticl_array_header(a);
-    assert(i < header->len);
-    TICL_ARRAY_T current_item = a[i];
+    assert(idx < header->_len);
+    TICL_ARRAY_T current_item = a[idx];
 
-    memmove(&a[i], &a[i + 1], (header->len - i - 1) * sizeof(TICL_ARRAY_T));
-    memset(&a[--header->len], 0, sizeof(TICL_ARRAY_T));
+    memmove(
+        &a[idx], &a[idx + 1], (header->_len - idx - 1) * sizeof(TICL_ARRAY_T));
+    memset(&a[--header->_len], 0, sizeof(TICL_ARRAY_T));
 
     return current_item;
 }
 
+/// Removes the element at i in O(1) by moving the last element into the
+/// gap (does not keep order). Returns it and zeroes the tail slot.
+/// Out-of-bounds idx traps via assert.
 TICL_ARRAY_LINKAGE
-TICL_ARRAY_T TICL_ARRAY_swap_remove_at_idx(TICL_ARRAY_T *a, uint64_t i)
+TICL_ARRAY_T TICL_ARRAY_swap_remove_at_idx(TICL_ARRAY_T *a, uint64_t idx)
 {
     TiclArrayHeader *header = ticl_array_header(a);
-    assert(i < header->len);
-    TICL_ARRAY_T current_item = a[i];
+    assert(idx < header->_len);
+    TICL_ARRAY_T current_item = a[idx];
 
-    a[i] = a[header->len - 1];
-    memset(&a[--header->len], 0, sizeof(TICL_ARRAY_T));
+    a[idx] = a[header->_len - 1];
+    memset(&a[--header->_len], 0, sizeof(TICL_ARRAY_T));
 
     return current_item;
 }
 
+/// Returns a slice over a[offset .. offset+len); len is clamped to the
+/// array end, so UINT64_MAX means "to the end". An offset past the end
+/// yields an empty slice.
 TICL_ARRAY_LINKAGE
 TICL_SLICE_NAME TICL_ARRAY_slice_of(
     TICL_ARRAY_T *a, uint64_t offset, uint64_t len)
@@ -459,6 +492,7 @@ TICL_SLICE_NAME TICL_ARRAY_slice_of(
     return (TICL_SLICE_NAME){.data = a + offset, .len = actual_len};
 }
 
+/// Like slice_of, but relative to an existing slice.
 TICL_ARRAY_LINKAGE
 TICL_SLICE_NAME TICL_ARRAY_slice_sub(
     TICL_SLICE_NAME s, uint64_t offset, uint64_t len)
@@ -474,11 +508,12 @@ TICL_SLICE_NAME TICL_ARRAY_slice_sub(
     return (TICL_SLICE_NAME){.data = s.data + offset, .len = actual_len};
 }
 
+/// The i-th element of a slice. Out-of-bounds idx traps via assert.
 TICL_ARRAY_LINKAGE
-TICL_ARRAY_T TICL_ARRAY_slice_at(TICL_SLICE_NAME s, uint64_t i)
+TICL_ARRAY_T TICL_ARRAY_slice_at(TICL_SLICE_NAME s, uint64_t idx)
 {
-    assert(i < s.len);
-    return s.data[i];
+    assert(idx < s.len);
+    return s.data[idx];
 }
 
 #endif

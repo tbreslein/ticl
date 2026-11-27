@@ -83,7 +83,7 @@ TICL_TEST_CASE(ensure_capacity_exact_grows)
     int *xs = nullptr;
     TiclAllocResult res = array_int_init(&xs, 0, 4, a);
     ticl_assert_eq(res.err, TiclAllocError_None, "init succeeds");
-    ticl_array_header(xs)->len = 4;
+    ticl_array_header(xs)->_len = 4;
     for (int i = 0; i < 4; i++) {
         xs[i] = i * i;
     }
@@ -124,7 +124,7 @@ TICL_TEST_CASE(ensure_capacity_exact_oom_preserves_array)
     int *xs = nullptr;
     TiclAllocResult res = array_int_init(&xs, 0, 4, a);
     ticl_assert_eq(res.err, TiclAllocError_None, "init succeeds");
-    ticl_array_header(xs)->len = 4;
+    ticl_array_header(xs)->_len = 4;
     for (int i = 0; i < 4; i++) {
         xs[i] = i * i;
     }

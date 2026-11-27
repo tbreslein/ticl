@@ -118,6 +118,8 @@
 #define TICL_SLIST_pop_back TICL_SLIST_IMPL(pop_back)
 #define TICL_SLIST_reverse TICL_SLIST_IMPL(reverse)
 
+/// A list node. A list is just a pointer to its head node; nullptr is a
+/// valid empty list.
 typedef struct TICL_SLIST_NAME TICL_SLIST_NAME;
 struct TICL_SLIST_NAME
 {
@@ -183,6 +185,7 @@ void TICL_SLIST_reverse(TICL_SLIST_NAME **x);
 
 #else
 
+/// Allocates a detached node holding data (next == nullptr).
 TICL_SLIST_LINKAGE
 TiclAllocResult TICL_SLIST_init_node(
     TICL_SLIST_NAME **x, TICL_SLIST_T data, TiclAllocator allocator)
@@ -198,6 +201,7 @@ TiclAllocResult TICL_SLIST_init_node(
     return res;
 }
 
+/// The last node. O(n): the list keeps no tail pointer.
 TICL_SLIST_LINKAGE
 TICL_SLIST_NAME *TICL_SLIST_get_tail(TICL_SLIST_NAME *x)
 {
@@ -209,6 +213,7 @@ TICL_SLIST_NAME *TICL_SLIST_get_tail(TICL_SLIST_NAME *x)
     return current_node;
 }
 
+/// The node at idx, O(n). Out-of-range idx traps via assert.
 TICL_SLIST_LINKAGE
 TICL_SLIST_NAME *TICL_SLIST_get_node_at_idx(TICL_SLIST_NAME *x, uint64_t idx)
 {
@@ -221,6 +226,7 @@ TICL_SLIST_NAME *TICL_SLIST_get_node_at_idx(TICL_SLIST_NAME *x, uint64_t idx)
     return current_node;
 }
 
+/// The payload at idx, O(n). Out-of-range idx traps via assert.
 TICL_SLIST_LINKAGE
 TICL_SLIST_T TICL_SLIST_get_data_at_idx(TICL_SLIST_NAME *x, uint64_t idx)
 {
@@ -230,6 +236,7 @@ TICL_SLIST_T TICL_SLIST_get_data_at_idx(TICL_SLIST_NAME *x, uint64_t idx)
     return target->data;
 }
 
+/// Overwrites the payload at idx, O(n). Out-of-range idx traps via assert.
 TICL_SLIST_LINKAGE
 void TICL_SLIST_set_at_idx(TICL_SLIST_NAME *x, TICL_SLIST_T data, uint64_t idx)
 {
@@ -239,6 +246,7 @@ void TICL_SLIST_set_at_idx(TICL_SLIST_NAME *x, TICL_SLIST_T data, uint64_t idx)
     target->data = data;
 }
 
+/// Links a caller-allocated node at the head, O(1).
 TICL_SLIST_LINKAGE
 void TICL_SLIST_push_node_front(TICL_SLIST_NAME **x, TICL_SLIST_NAME *y)
 {
@@ -248,6 +256,7 @@ void TICL_SLIST_push_node_front(TICL_SLIST_NAME **x, TICL_SLIST_NAME *y)
     *x = y;
 }
 
+/// Allocates a node for data and pushes it at the head, O(1).
 TICL_SLIST_LINKAGE
 TiclAllocResult TICL_SLIST_push_data_front(
     TICL_SLIST_NAME **x, TICL_SLIST_T data, TiclAllocator allocator)
@@ -261,6 +270,7 @@ TiclAllocResult TICL_SLIST_push_data_front(
     return res;
 }
 
+/// Links a caller-allocated node at the tail, O(n).
 TICL_SLIST_LINKAGE
 void TICL_SLIST_push_node_back(TICL_SLIST_NAME **x, TICL_SLIST_NAME *y)
 {
@@ -274,6 +284,7 @@ void TICL_SLIST_push_node_back(TICL_SLIST_NAME **x, TICL_SLIST_NAME *y)
     tail->next = y;
 }
 
+/// Allocates a node for data and pushes it at the tail, O(n).
 TICL_SLIST_LINKAGE
 TiclAllocResult TICL_SLIST_push_data_back(
     TICL_SLIST_NAME **x, TICL_SLIST_T data, TiclAllocator allocator)
@@ -287,6 +298,8 @@ TiclAllocResult TICL_SLIST_push_data_back(
     return res;
 }
 
+/// Detaches and returns the head node, O(1); freeing it is the caller's
+/// job. Popping an empty list traps via assert.
 TICL_SLIST_LINKAGE
 TICL_SLIST_NAME *TICL_SLIST_pop_front(TICL_SLIST_NAME **x)
 {
@@ -297,6 +310,8 @@ TICL_SLIST_NAME *TICL_SLIST_pop_front(TICL_SLIST_NAME **x)
     return target;
 }
 
+/// Detaches and returns the tail node, O(n); freeing it is the caller's
+/// job. Popping an empty list traps via assert.
 TICL_SLIST_LINKAGE
 TICL_SLIST_NAME *TICL_SLIST_pop_back(TICL_SLIST_NAME **x)
 {
@@ -314,6 +329,8 @@ TICL_SLIST_NAME *TICL_SLIST_pop_back(TICL_SLIST_NAME **x)
     return tail;
 }
 
+/// Detaches and returns the node at idx; freeing it is the caller's job.
+/// Out-of-range idx traps via assert.
 TICL_SLIST_LINKAGE
 TICL_SLIST_NAME *TICL_SLIST_remove_at_idx(TICL_SLIST_NAME **x, uint64_t idx)
 {
@@ -331,6 +348,8 @@ TICL_SLIST_NAME *TICL_SLIST_remove_at_idx(TICL_SLIST_NAME **x, uint64_t idx)
     return target;
 }
 
+/// Detaches and returns the given node, O(n): walks to find its
+/// predecessor. The node must be in the list (asserted).
 TICL_SLIST_LINKAGE
 TICL_SLIST_NAME *TICL_SLIST_remove_node(
     TICL_SLIST_NAME **x, TICL_SLIST_NAME *needle)
@@ -352,6 +371,8 @@ TICL_SLIST_NAME *TICL_SLIST_remove_node(
     return needle;
 }
 
+/// Links a caller-allocated node at idx, shifting the rest back
+/// (idx == len appends; idx == 0 pushes front).
 TICL_SLIST_LINKAGE
 void TICL_SLIST_insert_node_at_idx(
     TICL_SLIST_NAME **x, TICL_SLIST_NAME *y, uint64_t idx)
@@ -365,6 +386,8 @@ void TICL_SLIST_insert_node_at_idx(
     pre_target->next = y;
 }
 
+/// Allocates a node for data and inserts it at idx, shifting the rest
+/// back (idx == len appends; idx == 0 pushes front).
 TICL_SLIST_LINKAGE
 TiclAllocResult TICL_SLIST_insert_data_at_idx(TICL_SLIST_NAME **x,
     TICL_SLIST_T data, uint64_t idx, TiclAllocator allocator)
@@ -377,6 +400,7 @@ TiclAllocResult TICL_SLIST_insert_data_at_idx(TICL_SLIST_NAME **x,
     return res;
 }
 
+/// Reverses the list in place, O(n).
 TICL_SLIST_LINKAGE
 void TICL_SLIST_reverse(TICL_SLIST_NAME **x)
 {

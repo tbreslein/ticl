@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
+// pi-lens-ignore: no-reserved-identifiers
 #define _POSIX_C_SOURCE                                                        \
     200809L // before any libc include; ring-buffer.h needs it
 // macOS hides MAP_ANONYMOUS when _POSIX_C_SOURCE is set without this
@@ -65,7 +66,7 @@ TICL_TEST_CASE(zero_init_lazy_mmap)
     ticl_assert_eq(ringbuf_int_push_back(&rb, 42), TiclAllocError_None,
         "lazy mmap on first push");
     ticl_assert_eq(ringbuf_int_peek_back(&rb), 42, "pushed value is readable");
-    ticl_assert(rb.cap > 0, "lazy mmap established a capacity");
+    ticl_assert(rb._cap > 0, "lazy mmap established a capacity");
 
     ringbuf_int_deinit(&rb);
 }
@@ -96,7 +97,7 @@ TICL_TEST_CASE(wrap_around)
 
     // fill completely, then cycle: pop half from the front, push the same
     // count again. head now sits mid-buffer and the data wraps the end.
-    uint64_t cap = rb.cap;
+    uint64_t cap = rb._cap;
     for (uint64_t i = 0; i < cap; i++) {
         ringbuf_int_push_back(&rb, (int)i);
     }
@@ -108,7 +109,7 @@ TICL_TEST_CASE(wrap_around)
     for (uint64_t i = cap; i < cap + cap / 2; i++) {
         ringbuf_int_push_back(&rb, (int)i);
     }
-    ticl_assert(rb.head > 0, "head wrapped away from 0");
+    ticl_assert(rb._head > 0, "head wrapped away from 0");
     ticl_assert(ringbuf_int_is_full(&rb), "full again after cycling");
 
     int ok = 1;
@@ -215,7 +216,7 @@ TICL_TEST_CASE(slice_wraps)
     for (int i = 0; i < 3; i++) {
         ringbuf_int_pop_front(&rb);
     }
-    ticl_assert(rb.head > 0, "head is off 0");
+    ticl_assert(rb._head > 0, "head is off 0");
 
     // the read slice must still be contiguous and oldest-first
     ringbuf_int_slice r = ringbuf_int_read_slice(&rb);
@@ -228,7 +229,8 @@ TICL_TEST_CASE(slice_wraps)
 
     // the write slice must likewise be contiguous across the wrap
     ringbuf_int_slice w = ringbuf_int_write_slice(&rb);
-    ticl_assert_eq(w.len, rb.cap - rb.len, "write slice covers all free slots");
+    ticl_assert_eq(
+        w.len, rb._cap - rb.len, "write slice covers all free slots");
     w.data[0] = 100;
     ringbuf_int_commit(&rb, 1);
     ticl_assert_eq(ringbuf_int_peek_back(&rb), 100,
@@ -242,10 +244,10 @@ TICL_TEST_CASE(reserve_error_path)
     ringbuf_int rb = {0};
 
     ringbuf_int_push_back(&rb, 7);
-    uint64_t cap_before = rb.cap;
+    uint64_t cap_before = rb._cap;
     ticl_assert_eq(ringbuf_int_reserve(&rb, UINT64_MAX / 2 + 1),
         TiclAllocError_Overflow, "absurd reserve errors");
-    ticl_assert_eq(rb.cap, cap_before, "capacity untouched by failed reserve");
+    ticl_assert_eq(rb._cap, cap_before, "capacity untouched by failed reserve");
     ticl_assert_eq(ringbuf_int_peek_back(&rb), 7, "data untouched");
 
     ringbuf_int_deinit(&rb);
