@@ -43,6 +43,10 @@
  * (entries == nullptr); calling it on a live map leaks the old entries
  * array.
  *
+ * Convention: struct fields starting with _ are internal bookkeeping;
+ * len is the size query and reading _entries directly is how you iterate.
+ * Everything else goes through the functions.
+ *
  * Optional defines before including:
  *   TICL_HMAP_EQ         key equality, default (a) == (b)
  *   TICL_HMAP_NAME       map type name, default hmap_<K>_<V>; the default
@@ -65,6 +69,7 @@
 
 #include "allocator.h"
 #include <assert.h>
+#include <stdint.h>
 
 #define TICL_HMAP_IMPL(word) TICL_HMAP_COMB1(TICL_HMAP_PREFIX, word)
 #define TICL_HMAP_COMB1(pre, word) TICL_HMAP_COMB2(pre, word)
@@ -126,19 +131,22 @@ typedef enum
 #define TICL_HMAP_get TICL_HMAP_IMPL(get)
 #define TICL_HMAP_remove TICL_HMAP_IMPL(remove)
 
+/// One slot of the flat entries array, entirely stored by value.
 typedef struct
 {
     TICL_HMAP_K key;
     TICL_HMAP_V value;
-    uint8_t state; // TiclHmapSlot*
+    uint8_t _state; // TiclHmapSlot*
 } TICL_HMAP_ENTRY_NAME;
 
+/// The map. Zero-init ({0}) is a valid empty map; put allocates the
+/// entries array lazily on first use.
 typedef struct
 {
-    TICL_HMAP_ENTRY_NAME *entries;
+    TICL_HMAP_ENTRY_NAME *_entries;
 
-    // always a power of two
-    uint64_t cap;
+    // always a power of two; 0 on a zero-init map
+    uint64_t _cap;
 
     // number of live entries
     uint64_t len;
@@ -165,12 +173,16 @@ bool TICL_HMAP_remove(TICL_HMAP_NAME *m, TICL_HMAP_K key);
 
 #else
 
+/// Preallocates the entries array, rounding min_cap up to a power of two
+/// (minimum 2). Must be called on a zero-init map (entries == nullptr);
+/// otherwise this function leaks the old array. Reports sizes above 2^63
+/// as TiclAllocError_Overflow. Optional: put allocates lazily without it.
 TICL_HMAP_LINKAGE
 TiclAllocResult TICL_HMAP_init(
     TICL_HMAP_NAME *m, uint64_t n, TiclAllocator allocator)
 {
     assert(m);
-    assert(m->entries == nullptr);
+    assert(m->_entries == nullptr);
     TiclAllocResult res = {0};
 
     // round up min_cap to the next power of two by bit smearing:
@@ -217,22 +229,29 @@ TiclAllocResult TICL_HMAP_init(
     if (res.err != TiclAllocError_None)
         goto cleanup;
 
-    m->entries = res.ptr;
-    m->cap = n;
+    m->_entries = res.ptr;
+    m->_cap = n;
     m->len = 0;
 
 cleanup:
     return res;
 }
 
+/// Frees the entries array with the same allocator it was allocated with
+/// and resets the map to zero-init, making it reusable.
 TICL_HMAP_LINKAGE
 void TICL_HMAP_deinit(TICL_HMAP_NAME *m, TiclAllocator allocator)
 {
     assert(m);
-    ticl_free_n(allocator, m->entries, m->cap);
+    ticl_free_n(allocator, m->_entries, m->_cap);
     *m = (TICL_HMAP_NAME){0};
 }
 
+/// Inserts key/value, or overwrites the value when the key exists. Grows
+/// (rehash, doubling) when the load factor would exceed 0.7, and allocates
+/// the entries array lazily on a zero-init map.
+///
+/// Important: A growing put invalidates pointers previously returned by get.
 TICL_HMAP_LINKAGE
 TiclAllocResult TICL_HMAP_put(TICL_HMAP_NAME *m, TICL_HMAP_K key,
     TICL_HMAP_V value, TiclAllocator allocator)
@@ -241,42 +260,148 @@ TiclAllocResult TICL_HMAP_put(TICL_HMAP_NAME *m, TICL_HMAP_K key,
     TiclAllocResult res = {0};
 
     // keep a load factor of about 0.7
-    if ((m->len + 1) * 10 > m->cap * 7) {
-        // grow first
+    if ((m->len + 1) * 10 > m->_cap * 7) {
+        uint64_t new_cap = m->_cap < 8 ? 8 : m->_cap * 2;
+        res = ticl_alloc_n(allocator, TICL_HMAP_ENTRY_NAME, new_cap);
+        if (res.err != TiclAllocError_None)
+            goto cleanup;
+
+        TICL_HMAP_ENTRY_NAME *new_entries = res.ptr;
+
+        // rehash and insert the old entries
+        for (uint64_t i = 0; i < m->_cap; i++) {
+            TICL_HMAP_ENTRY_NAME *entry = &m->_entries[i];
+
+            if (entry->_state == TiclHmapSlotEmpty)
+                continue;
+
+            uint64_t new_initial_idx =
+                TICL_HMAP_HASH(entry->key) & (new_cap - 1);
+
+            for (uint64_t j = 0; j < new_cap; j++) {
+                uint64_t idx = (new_initial_idx + j) & (new_cap - 1);
+
+                if (new_entries[idx]._state == TiclHmapSlotOccupied)
+                    continue;
+
+                new_entries[idx] = (TICL_HMAP_ENTRY_NAME){.key = entry->key,
+                    .value = entry->value,
+                    ._state = TiclHmapSlotOccupied};
+                break;
+            }
+        }
+
+        // this requires that m was allocated using the same allocator
+        ticl_free_n(allocator, m->_entries, m->_cap);
+
+        m->_entries = res.ptr;
+        m->_cap = new_cap;
     }
 
-    uint64_t initial_idx = TICL_HMAP_HASH(key) & (m->cap - 1);
-    for (uint64_t i = initial_idx; i < m->cap; i++) {
-        if (m->entries[i].state == TiclHmapSlotEmpty) {
-            m->entries[i] = (TICL_HMAP_ENTRY_NAME){
-                .key = key, .value = value, .state = TiclHmapSlotOccupied};
+    uint64_t initial_idx = TICL_HMAP_HASH(key) & (m->_cap - 1);
+    for (uint64_t i = 0; i < m->_cap; i++) {
+        uint64_t idx = (initial_idx + i) & (m->_cap - 1);
+        TICL_HMAP_ENTRY_NAME *entry = &m->_entries[idx];
+
+        if (entry->_state == TiclHmapSlotEmpty) {
+            *entry = (TICL_HMAP_ENTRY_NAME){
+                .key = key, .value = value, ._state = TiclHmapSlotOccupied};
+            m->len++;
+            goto cleanup;
+        }
+
+        if (TICL_HMAP_EQ(entry->key, key)) {
+            entry->value = value;
             goto cleanup;
         }
     }
 
+    // if we reached this, we couldn't find an empty or matching slot. that's
+    // bad
+    assert(0);
+
 cleanup:
     return res;
-
-    // TODO: upsert. Grow (rehash into a doubled table) when
-    // (len + 1) * 10 > cap * 7, i.e. load factor 0.7. Probe linearly from
-    // TICL_HMAP_HASH(key) & (cap - 1), comparing occupied slots with
-    // TICL_HMAP_EQ; stop at the first TiclHmapSlotEmpty.
 }
 
+/// Returns a pointer INTO the entries array holding key's value, or
+/// nullptr when the key is absent. The pointer is invalidated by any put
+/// that grows the map and by remove.
 TICL_HMAP_LINKAGE
 TICL_HMAP_V *TICL_HMAP_get(TICL_HMAP_NAME *m, TICL_HMAP_K key)
 {
-    // TODO: same linear probe as put; return &entry->value on a TICL_HMAP_EQ
-    // match, nullptr at the first empty slot
+    assert(m);
+
+    TICL_HMAP_V *res = nullptr;
+
+    uint64_t initial_idx = TICL_HMAP_HASH(key) & (m->_cap - 1);
+    for (uint64_t i = 0; i < m->_cap; i++) {
+        uint64_t idx = (initial_idx + i) & (m->_cap - 1);
+        TICL_HMAP_ENTRY_NAME *entry = &m->_entries[idx];
+
+        if (entry->_state == TiclHmapSlotEmpty)
+            break;
+
+        if (TICL_HMAP_EQ(entry->key, key)) {
+            res = &entry->value;
+            goto cleanup;
+        }
+        continue;
+    }
+
+cleanup:
+    return res;
 }
 
+/// Removes key and returns whether it existed.
 TICL_HMAP_LINKAGE
 bool TICL_HMAP_remove(TICL_HMAP_NAME *m, TICL_HMAP_K key)
 {
-    // TODO: probe for the key, then BACKWARD-SHIFT deletion: walk the probe
-    // run forward and shift entries whose home slot is now reachable back by
-    // one, until an empty slot. Do NOT just mark the slot empty — that would
-    // break later probes (or require tombstones).
+    assert(m);
+
+    bool res = false;
+
+    uint64_t idx_mask = m->_cap - 1;
+
+    uint64_t initial_idx = TICL_HMAP_HASH(key) & idx_mask;
+    for (uint64_t i = 0; i < m->_cap; i++) {
+        uint64_t idx = (initial_idx + i) & idx_mask;
+        TICL_HMAP_ENTRY_NAME *entry = &m->_entries[idx];
+
+        if (entry->_state == TiclHmapSlotEmpty)
+            break;
+
+        if (TICL_HMAP_EQ(entry->key, key)) {
+            res = true;
+            *entry = (TICL_HMAP_ENTRY_NAME){._state = TiclHmapSlotEmpty};
+
+            // close the gap by shifting back every entry whose probe
+            // passed through it (backward-shift deletion)
+            uint64_t hole = idx;
+            for (uint64_t j = (idx + 1) & idx_mask;
+                m->_entries[j]._state == TiclHmapSlotOccupied;
+                j = (j + 1) & idx_mask) {
+
+                uint64_t home = TICL_HMAP_HASH(m->_entries[j].key) & idx_mask;
+
+                // an entry may only move into the hole if its home is not
+                // cyclically within (hole, j], so (in pure distances) when
+                // (j - home) < (j - hole)
+                if (((j - home) & idx_mask) < ((j - hole) & idx_mask))
+                    continue;
+
+                m->_entries[hole] = m->_entries[j];
+                hole = j;
+            }
+            m->_entries[hole]._state = TiclHmapSlotEmpty;
+            m->len--;
+            goto cleanup;
+        }
+        continue;
+    }
+
+cleanup:
+    return res;
 }
 
 #endif
