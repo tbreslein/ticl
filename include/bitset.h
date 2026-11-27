@@ -85,6 +85,7 @@ typedef struct
     }
 
     bs->words = res.ptr;
+    // TODO: replace this with a memset
     for (size_t i = 0; i < bs->__len_words; i++) {
         bs->words[i] = 0;
     }
