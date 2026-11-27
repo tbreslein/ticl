@@ -18,7 +18,7 @@ Targets 64-bit systems only: sizes, lengths and capacities are fixed-width
 | [x] heap.h               | generic min/max heap                                |
 | [x] ring-buffer.h        | generic ring buffer                                 |
 | [x] hashmap.h            | generic hash map                                    |
-| [ ] hashset.h            | generic hash set                                    |
+| [x] hashset.h            | generic hash set                                    |
 | [ ] intmap.h             | semi-generic array map for constrained integer keys |
 | [ ] bitset.h             | semi-generic bit set for constrained integer keys   |
 | ALGORITHMS               |                                                     |

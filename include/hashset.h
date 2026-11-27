@@ -38,6 +38,10 @@
  * it is the only one that can fail. remove returns whether the key
  * existed. Keys are POD and stored by value, like the other modules.
  *
+ * Convention: struct fields starting with _ are internal bookkeeping;
+ * len is the size query and reading _entries directly is how you iterate.
+ * Everything else goes through the functions.
+ *
  * Optional defines before including:
  *   TICL_HSET_EQ         key equality, default (a) == (b)
  *   TICL_HSET_NAME       set type name, default hset_<TICL_HSET_K>; the
@@ -61,6 +65,7 @@
 
 #include "allocator.h"
 #include <assert.h>
+#include <stdint.h>
 
 #define TICL_HSET_IMPL(word) TICL_HSET_COMB1(TICL_HSET_PREFIX, word)
 #define TICL_HSET_COMB1(pre, word) TICL_HSET_COMB2(pre, word)
@@ -117,32 +122,38 @@ typedef enum
 #define TICL_HSET_contains TICL_HSET_IMPL(contains)
 #define TICL_HSET_remove TICL_HSET_IMPL(remove)
 
-typedef struct TICL_HSET_ENTRY_NAME TICL_HSET_ENTRY_NAME;
-struct TICL_HSET_ENTRY_NAME
+/// One slot of the flat entries array, entirely stored by value.
+typedef struct
 {
     TICL_HSET_K key;
-    uint8_t state; // TiclHsetSlot*
-};
+    uint64_t _hash; // cached TICL_HSET_HASH(key), to make probing faster
+    uint8_t _state; // TiclHsetSlot*
+} TICL_HSET_ENTRY_NAME;
 
-typedef struct TICL_HSET_NAME TICL_HSET_NAME;
-struct TICL_HSET_NAME
+/// The set. Zero-init ({0}) is a valid empty set; add allocates the
+/// entries array lazily on first use.
+typedef struct
 {
-    TICL_HSET_ENTRY_NAME *entries; // one flat allocation
-    uint64_t cap;                  // always a power of two
-    uint64_t len;                  // live entries
-};
+    TICL_HSET_ENTRY_NAME *_entries;
+
+    // always a power of two; 0 on a zero-init set
+    uint64_t _cap;
+
+    // number of live entries
+    uint64_t len;
+} TICL_HSET_NAME;
 
 #ifdef TICL_HSET_DECLS_ONLY
 
 TICL_HSET_LINKAGE
-TiclAllocError TICL_HSET_init(
+TiclAllocResult TICL_HSET_init(
     TICL_HSET_NAME *s, uint64_t min_cap, TiclAllocator allocator);
 
 TICL_HSET_LINKAGE
 void TICL_HSET_deinit(TICL_HSET_NAME *s, TiclAllocator allocator);
 
 TICL_HSET_LINKAGE
-TiclAllocError TICL_HSET_add(
+TiclAllocResult TICL_HSET_add(
     TICL_HSET_NAME *s, TICL_HSET_K key, TiclAllocator allocator);
 
 TICL_HSET_LINKAGE
@@ -153,44 +164,252 @@ bool TICL_HSET_remove(TICL_HSET_NAME *s, TICL_HSET_K key);
 
 #else
 
+/// Preallocates the entries array, rounding min_cap up to a power of two
+/// (minimum 8). Must be called on a zero-init set (entries == nullptr);
+/// otherwise this function leaks the old array. Reports sizes above 2^63
+/// as TiclAllocError_Overflow. Optional: add allocates lazily without it.
 TICL_HSET_LINKAGE
-TiclAllocError TICL_HSET_init(
-    TICL_HSET_NAME *s, uint64_t min_cap, TiclAllocator allocator)
+TiclAllocResult TICL_HSET_init(
+    TICL_HSET_NAME *s, uint64_t n, TiclAllocator allocator)
 {
-    // TODO: round min_cap up to a power of two (min 8 is plenty), alloc the
-    // entries array, zero it (TiclHsetSlotEmpty == 0)
+    assert(s);
+    assert(s->_entries == nullptr);
+    TiclAllocResult res = {0};
+
+    // round up min_cap to the next power of two by bit smearing:
+    // `or` the number with itself rightshifted by increasing numbers of two in
+    // order to "fill up" all bits lower than the most significant ones with 1.
+    // for example, for an 8bit integer `n`, we would do
+    //
+    // ```
+    // n--;
+    // n |= n >> 1;
+    // n |= n >> 2;
+    // n |= n >> 4;
+    // ```
+    //
+    // which would turn a binary number like
+    // `0b0010_1100`
+    // into
+    // `0b0011_1111`
+    //
+    // now we add +1 to make the number flip to the next power of two
+    //
+    // `0b0011_1111 + 1 = 0b0100_0000`
+    //
+    // since we are using 64bit integers here, we perform that smear up to a
+    // right shift of 32.
+
+    if (n < 8) {
+        n = 8;
+    } else if (n > ((uint64_t)1 << 63)) {
+        res.err = TiclAllocError_Overflow;
+        goto cleanup;
+    } else {
+        n--;
+        n |= n >> 1;
+        n |= n >> 2;
+        n |= n >> 4;
+        n |= n >> 8;
+        n |= n >> 16;
+        n |= n >> 32;
+        n += 1;
+    }
+
+    res = ticl_alloc_n(allocator, TICL_HSET_ENTRY_NAME, n);
+    if (res.err != TiclAllocError_None)
+        goto cleanup;
+
+    s->_entries = res.ptr;
+    s->_cap = n;
+    s->len = 0;
+
+cleanup:
+    return res;
 }
 
+/// Frees the entries array with the same allocator it was allocated with
+/// and resets the set to zero-init, making it reusable.
 TICL_HSET_LINKAGE
 void TICL_HSET_deinit(TICL_HSET_NAME *s, TiclAllocator allocator)
 {
-    // TODO: free the entries array and re-zero the struct
+    assert(s);
+    ticl_free_n(allocator, s->_entries, s->_cap);
+    *s = (TICL_HSET_NAME){0};
 }
 
+/// Inserts key when absent; a no-op when the key is already in the set.
+/// Grows (rehash, doubling) when the load factor would exceed 0.7, and
+/// allocates the entries array lazily on a zero-init set — so this is the
+/// only function that can fail.
 TICL_HSET_LINKAGE
-TiclAllocError TICL_HSET_add(
+TiclAllocResult TICL_HSET_add(
     TICL_HSET_NAME *s, TICL_HSET_K key, TiclAllocator allocator)
 {
-    // TODO: insert if absent. Grow (rehash into a doubled table) when
-    // (len + 1) * 10 > cap * 7, i.e. load factor 0.7. Probe linearly from
-    // TICL_HSET_HASH(key) & (cap - 1), comparing occupied slots with
-    // TICL_HSET_EQ; stop at the first TiclHsetSlotEmpty.
+    assert(s);
+    TiclAllocResult res = {0};
+
+    uint64_t hash = TICL_HSET_HASH(key);
+
+    // table has been zero-init'ed, so allocate it now
+    if (s->_cap == 0) {
+        res = TICL_HSET_init(s, 8, allocator);
+        if (res.err != TiclAllocError_None)
+            goto cleanup;
+    }
+
+    for (uint8_t attempt = 0; attempt < 2; attempt++) {
+        // NOTE: important that this cap_mask calculation is INSIDE the loop,
+        // because if we need a second attempt because the array had to grow,
+        // it has a new cap.
+        uint64_t cap_mask = s->_cap - 1;
+        uint64_t initial_idx = hash & cap_mask;
+
+        for (uint64_t i = 0; i < s->_cap; i++) {
+            uint64_t idx = (initial_idx + i) & cap_mask;
+            TICL_HSET_ENTRY_NAME *entry = &s->_entries[idx];
+
+            if (entry->_state == TiclHsetSlotEmpty) {
+                if (attempt == 0 && (s->len + 1) * 10 > s->_cap * 7)
+                    // this break jumps us out of the probing for loop, and thus
+                    // into the grow-block. then we re-probe
+                    break;
+
+                *entry = (TICL_HSET_ENTRY_NAME){
+                    .key = key, ._hash = hash, ._state = TiclHsetSlotOccupied};
+                s->len++;
+                goto cleanup;
+            }
+
+            if (entry->_hash == hash && TICL_HSET_EQ(entry->key, key))
+                goto cleanup;
+        }
+
+        // key is absent and the table is past 0.7 load, so we grow and retry by
+        // going into the next iteration of the attempt-loop
+        uint64_t new_cap = s->_cap * 2;
+        res = ticl_alloc_n(allocator, TICL_HSET_ENTRY_NAME, new_cap);
+        if (res.err != TiclAllocError_None)
+            goto cleanup;
+
+        TICL_HSET_ENTRY_NAME *new_entries = res.ptr;
+
+        // rehash and insert the old entries
+        for (uint64_t i = 0; i < s->_cap; i++) {
+            TICL_HSET_ENTRY_NAME *entry = &s->_entries[i];
+
+            if (entry->_state == TiclHsetSlotEmpty)
+                continue;
+
+            uint64_t new_initial_idx = entry->_hash & (new_cap - 1);
+
+            for (uint64_t j = 0; j < new_cap; j++) {
+                uint64_t idx = (new_initial_idx + j) & (new_cap - 1);
+
+                if (new_entries[idx]._state == TiclHsetSlotOccupied)
+                    continue;
+
+                new_entries[idx] = (TICL_HSET_ENTRY_NAME){.key = entry->key,
+                    ._hash = entry->_hash,
+                    ._state = TiclHsetSlotOccupied};
+                break;
+            }
+        }
+
+        // this requires that s was allocated using the same allocator
+        ticl_free_n(allocator, s->_entries, s->_cap);
+
+        s->_entries = res.ptr;
+        s->_cap = new_cap;
+    }
+
+    // unreachable at load factor < 1; if it ever runs the invariant is broken
+    // so fail loudly instead of reporting success without inserting
+    assert(0);
+    res.err = TiclAllocError_Overflow;
+
+cleanup:
+    return res;
 }
 
+/// Returns whether key is in the set.
 TICL_HSET_LINKAGE
 bool TICL_HSET_contains(TICL_HSET_NAME *s, TICL_HSET_K key)
 {
-    // TODO: same linear probe as add; true on a TICL_HSET_EQ match, false at
-    // the first empty slot
+    assert(s);
+
+    bool res = false;
+    uint64_t hash = TICL_HSET_HASH(key);
+
+    uint64_t initial_idx = hash & (s->_cap - 1);
+    for (uint64_t i = 0; i < s->_cap; i++) {
+        uint64_t idx = (initial_idx + i) & (s->_cap - 1);
+        TICL_HSET_ENTRY_NAME *entry = &s->_entries[idx];
+
+        if (entry->_state == TiclHsetSlotEmpty)
+            break;
+
+        if (entry->_hash == hash && TICL_HSET_EQ(entry->key, key)) {
+            res = true;
+            goto cleanup;
+        }
+    }
+
+cleanup:
+    return res;
 }
 
+/// Removes key and returns whether it existed. Uses backward-shift
+/// deletion: the probe run behind the removed slot shifts back one slot,
+/// so there are no tombstones and later probes stay correct.
 TICL_HSET_LINKAGE
 bool TICL_HSET_remove(TICL_HSET_NAME *s, TICL_HSET_K key)
 {
-    // TODO: probe for the key, then BACKWARD-SHIFT deletion: walk the probe
-    // run forward and shift entries whose home slot is now reachable back by
-    // one, until an empty slot. Do NOT just mark the slot empty — that would
-    // break later probes (or require tombstones).
+    assert(s);
+
+    bool res = false;
+
+    uint64_t hash = TICL_HSET_HASH(key);
+    uint64_t idx_mask = s->_cap - 1;
+
+    uint64_t initial_idx = hash & idx_mask;
+    for (uint64_t i = 0; i < s->_cap; i++) {
+        uint64_t idx = (initial_idx + i) & idx_mask;
+        TICL_HSET_ENTRY_NAME *entry = &s->_entries[idx];
+
+        if (entry->_state == TiclHsetSlotEmpty)
+            break;
+
+        if (entry->_hash == hash && TICL_HSET_EQ(entry->key, key)) {
+            res = true;
+            *entry = (TICL_HSET_ENTRY_NAME){._state = TiclHsetSlotEmpty};
+
+            // close the gap by shifting back every entry whose probe
+            // passed through it (backward-shift deletion)
+            uint64_t hole = idx;
+            for (uint64_t j = (idx + 1) & idx_mask;
+                s->_entries[j]._state == TiclHsetSlotOccupied;
+                j = (j + 1) & idx_mask) {
+
+                uint64_t home = s->_entries[j]._hash & idx_mask;
+
+                // an entry may only move into the hole if its home is not
+                // cyclically within (hole, j], so (in pure distances) when
+                // (j - home) < (j - hole)
+                if (((j - home) & idx_mask) < ((j - hole) & idx_mask))
+                    continue;
+
+                s->_entries[hole] = s->_entries[j];
+                hole = j;
+            }
+            s->_entries[hole]._state = TiclHsetSlotEmpty;
+            s->len--;
+            goto cleanup;
+        }
+    }
+
+cleanup:
+    return res;
 }
 
 #endif
