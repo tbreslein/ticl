@@ -136,6 +136,7 @@ typedef struct
 {
     TICL_HMAP_K key;
     TICL_HMAP_V value;
+    uint64_t _hash; // cached TICL_HMAP_HASH(key), to make probing faster
     uint8_t _state; // TiclHmapSlot*
 } TICL_HMAP_ENTRY_NAME;
 
@@ -174,7 +175,7 @@ bool TICL_HMAP_remove(TICL_HMAP_NAME *m, TICL_HMAP_K key);
 #else
 
 /// Preallocates the entries array, rounding min_cap up to a power of two
-/// (minimum 2). Must be called on a zero-init map (entries == nullptr);
+/// (minimum 8). Must be called on a zero-init map (entries == nullptr);
 /// otherwise this function leaks the old array. Reports sizes above 2^63
 /// as TiclAllocError_Overflow. Optional: put allocates lazily without it.
 TICL_HMAP_LINKAGE
@@ -209,8 +210,8 @@ TiclAllocResult TICL_HMAP_init(
     // since we are using 64bit integers here, we perform that smear up to a
     // right shift of 32.
 
-    if (n <= 1) {
-        n = 2;
+    if (n < 8) {
+        n = 8;
     } else if (n > ((uint64_t)1 << 63)) {
         res.err = TiclAllocError_Overflow;
         goto cleanup;
@@ -259,9 +260,49 @@ TiclAllocResult TICL_HMAP_put(TICL_HMAP_NAME *m, TICL_HMAP_K key,
     assert(m);
     TiclAllocResult res = {0};
 
-    // keep a load factor of about 0.7
-    if ((m->len + 1) * 10 > m->_cap * 7) {
-        uint64_t new_cap = m->_cap < 8 ? 8 : m->_cap * 2;
+    uint64_t hash = TICL_HMAP_HASH(key);
+
+    // table has been zero-init'ed, so allocate it now
+    if (m->_cap == 0) {
+        res = TICL_HMAP_init(m, 8, allocator);
+        if (res.err != TiclAllocError_None)
+            goto cleanup;
+    }
+
+    for (uint8_t attempt = 0; attempt < 2; attempt++) {
+        // NOTE: important that this cap_mask calculation is INSIDE the loop,
+        // because if we need a second attempt because the array had to grow,
+        // it has a new cap.
+        uint64_t cap_mask = m->_cap - 1;
+        uint64_t initial_idx = hash & cap_mask;
+
+        for (uint64_t i = 0; i < m->_cap; i++) {
+            uint64_t idx = (initial_idx + i) & cap_mask;
+            TICL_HMAP_ENTRY_NAME *entry = &m->_entries[idx];
+
+            if (entry->_state == TiclHmapSlotEmpty) {
+                if (attempt == 0 && (m->len + 1) * 10 > m->_cap * 7)
+                    // this break jumps us out of the probing for loop, and thus
+                    // into the grow-block. then we re-probe
+                    break;
+
+                *entry = (TICL_HMAP_ENTRY_NAME){.key = key,
+                    .value = value,
+                    ._hash = hash,
+                    ._state = TiclHmapSlotOccupied};
+                m->len++;
+                goto cleanup;
+            }
+
+            if (entry->_hash == hash && TICL_HMAP_EQ(entry->key, key)) {
+                entry->value = value;
+                goto cleanup;
+            }
+        }
+
+        // key is absent and the table is past 0.7 load, so we grow and retry by
+        // going into the next iteration of the attempt-loop
+        uint64_t new_cap = m->_cap * 2;
         res = ticl_alloc_n(allocator, TICL_HMAP_ENTRY_NAME, new_cap);
         if (res.err != TiclAllocError_None)
             goto cleanup;
@@ -275,8 +316,7 @@ TiclAllocResult TICL_HMAP_put(TICL_HMAP_NAME *m, TICL_HMAP_K key,
             if (entry->_state == TiclHmapSlotEmpty)
                 continue;
 
-            uint64_t new_initial_idx =
-                TICL_HMAP_HASH(entry->key) & (new_cap - 1);
+            uint64_t new_initial_idx = entry->_hash & (new_cap - 1);
 
             for (uint64_t j = 0; j < new_cap; j++) {
                 uint64_t idx = (new_initial_idx + j) & (new_cap - 1);
@@ -286,6 +326,7 @@ TiclAllocResult TICL_HMAP_put(TICL_HMAP_NAME *m, TICL_HMAP_K key,
 
                 new_entries[idx] = (TICL_HMAP_ENTRY_NAME){.key = entry->key,
                     .value = entry->value,
+                    ._hash = entry->_hash,
                     ._state = TiclHmapSlotOccupied};
                 break;
             }
@@ -298,27 +339,10 @@ TiclAllocResult TICL_HMAP_put(TICL_HMAP_NAME *m, TICL_HMAP_K key,
         m->_cap = new_cap;
     }
 
-    uint64_t initial_idx = TICL_HMAP_HASH(key) & (m->_cap - 1);
-    for (uint64_t i = 0; i < m->_cap; i++) {
-        uint64_t idx = (initial_idx + i) & (m->_cap - 1);
-        TICL_HMAP_ENTRY_NAME *entry = &m->_entries[idx];
-
-        if (entry->_state == TiclHmapSlotEmpty) {
-            *entry = (TICL_HMAP_ENTRY_NAME){
-                .key = key, .value = value, ._state = TiclHmapSlotOccupied};
-            m->len++;
-            goto cleanup;
-        }
-
-        if (TICL_HMAP_EQ(entry->key, key)) {
-            entry->value = value;
-            goto cleanup;
-        }
-    }
-
-    // if we reached this, we couldn't find an empty or matching slot. that's
-    // bad
+    // unreachable at load factor < 1; if it ever runs the invariant is broken
+    // so fail loudly instead of reporting success without inserting
     assert(0);
+    res.err = TiclAllocError_Overflow;
 
 cleanup:
     return res;
@@ -333,8 +357,9 @@ TICL_HMAP_V *TICL_HMAP_get(TICL_HMAP_NAME *m, TICL_HMAP_K key)
     assert(m);
 
     TICL_HMAP_V *res = nullptr;
+    uint64_t hash = TICL_HMAP_HASH(key);
 
-    uint64_t initial_idx = TICL_HMAP_HASH(key) & (m->_cap - 1);
+    uint64_t initial_idx = hash & (m->_cap - 1);
     for (uint64_t i = 0; i < m->_cap; i++) {
         uint64_t idx = (initial_idx + i) & (m->_cap - 1);
         TICL_HMAP_ENTRY_NAME *entry = &m->_entries[idx];
@@ -342,11 +367,10 @@ TICL_HMAP_V *TICL_HMAP_get(TICL_HMAP_NAME *m, TICL_HMAP_K key)
         if (entry->_state == TiclHmapSlotEmpty)
             break;
 
-        if (TICL_HMAP_EQ(entry->key, key)) {
+        if (entry->_hash == hash && TICL_HMAP_EQ(entry->key, key)) {
             res = &entry->value;
             goto cleanup;
         }
-        continue;
     }
 
 cleanup:
@@ -361,9 +385,10 @@ bool TICL_HMAP_remove(TICL_HMAP_NAME *m, TICL_HMAP_K key)
 
     bool res = false;
 
+    uint64_t hash = TICL_HMAP_HASH(key);
     uint64_t idx_mask = m->_cap - 1;
 
-    uint64_t initial_idx = TICL_HMAP_HASH(key) & idx_mask;
+    uint64_t initial_idx = hash & idx_mask;
     for (uint64_t i = 0; i < m->_cap; i++) {
         uint64_t idx = (initial_idx + i) & idx_mask;
         TICL_HMAP_ENTRY_NAME *entry = &m->_entries[idx];
@@ -371,7 +396,7 @@ bool TICL_HMAP_remove(TICL_HMAP_NAME *m, TICL_HMAP_K key)
         if (entry->_state == TiclHmapSlotEmpty)
             break;
 
-        if (TICL_HMAP_EQ(entry->key, key)) {
+        if (entry->_hash == hash && TICL_HMAP_EQ(entry->key, key)) {
             res = true;
             *entry = (TICL_HMAP_ENTRY_NAME){._state = TiclHmapSlotEmpty};
 
@@ -382,7 +407,7 @@ bool TICL_HMAP_remove(TICL_HMAP_NAME *m, TICL_HMAP_K key)
                 m->_entries[j]._state == TiclHmapSlotOccupied;
                 j = (j + 1) & idx_mask) {
 
-                uint64_t home = TICL_HMAP_HASH(m->_entries[j].key) & idx_mask;
+                uint64_t home = m->_entries[j]._hash & idx_mask;
 
                 // an entry may only move into the hole if its home is not
                 // cyclically within (hole, j], so (in pure distances) when
@@ -397,7 +422,6 @@ bool TICL_HMAP_remove(TICL_HMAP_NAME *m, TICL_HMAP_K key)
             m->len--;
             goto cleanup;
         }
-        continue;
     }
 
 cleanup:

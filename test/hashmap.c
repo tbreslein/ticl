@@ -42,7 +42,8 @@ TICL_TEST_CASE(put_get_overwrite)
     TiclAllocator a = ticl_allocator_libc_init();
     hmap_int_int m = {0};
 
-    ticl_assert(!hmap_int_int_get(&m, 42), "get on zero-init map returns null");
+    ticl_assert_eq(
+        hmap_int_int_get(&m, 42), nullptr, "get on zero-init map returns null");
 
     ticl_assert_eq(hmap_int_int_put(&m, 42, 9000, a).err, TiclAllocError_None,
         "put on zero-init map allocates lazily");
@@ -96,7 +97,7 @@ TICL_TEST_CASE(remove_basics)
 
     ticl_assert(hmap_int_int_remove(&m, 2), "remove existing key is true");
     ticl_assert_eq(m.len, 2, "len after remove");
-    ticl_assert(!hmap_int_int_get(&m, 2), "removed key is gone");
+    ticl_assert_eq(hmap_int_int_get(&m, 2), nullptr, "removed key is gone");
     ticl_assert(
         !hmap_int_int_remove(&m, 2), "removing the same key twice is false");
 
@@ -172,7 +173,7 @@ TICL_TEST_CASE(init_capacity_rounding)
     struct
     {
         uint64_t in, want;
-    } cases[] = {{0, 2}, {1, 2}, {2, 2}, {3, 4}, {5, 8}, {9, 16}, {16, 16}};
+    } cases[] = {{0, 8}, {1, 8}, {2, 8}, {3, 8}, {5, 8}, {9, 16}, {16, 16}};
     int wrong = 0;
     for (uint64_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         hmap_int_int m = {0};
