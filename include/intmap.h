@@ -28,10 +28,11 @@
  *   bool had = imap_int_remove(&m, -3);
  *   imap_int_deinit(&m, allocator);
  *
- * Two put flavors: put grows the range to cover the key (doubling upward,
- * realloc + rebase downward) and reports allocation failure. If you know
- * your keyset's range upfront, size it with init(min_key, count) and use
- * put_within_bounds, which never allocates and returns false for
+ * Two put flavors: put grows the range to cover the key (to the exact new
+ * span; reallocating, and rebasing via memmove when growing downward) and
+ * reports allocation failure, leaving the map unchanged on error. If you
+ * know your keyset's range upfront, size it with init(min_key, count) and
+ * use put_within_bounds, which never allocates and returns false for
  * out-of-range keys instead of growing:
  *
  *   imap_int_init(&m, -100, 200, allocator); // covers [-100, 100)
@@ -39,7 +40,15 @@
  *
  * Semantics: get returns a pointer INTO the entries array — invalidated by
  * any put that grows. remove clears the slot and returns whether the key
- * existed. Values are POD and stored by value, like the other modules.
+ * existed; the range never shrinks. len counts the live entries. Values
+ * are POD and stored by value, like the other modules.
+ *
+ * Range invariant: the covered range [min_key, min_key + cap) must fit in
+ * int64 keys, i.e. min_key + cap - 1 <= INT64_MAX; init asserts this. put
+ * establishes an 8-slot range at the first key, so a first put within 7 of
+ * INT64_MAX trips the same assert, and a put spanning the whole int64
+ * range fails with TiclAllocError_Overflow. Out-of-range get, remove and
+ * put_within_bounds are safe for any key, INT64_MIN/MAX included.
  *
  * Optional defines before including:
  *   TICL_IMAP_NAME       map type name, default imap_<TICL_IMAP_V>; the
@@ -64,6 +73,7 @@
 #include "allocator.h"
 #include <assert.h>
 #include <stdint.h>
+#include <string.h>
 
 #define TICL_IMAP_IMPL(word) TICL_IMAP_COMB1(TICL_IMAP_PREFIX, word)
 #define TICL_IMAP_COMB1(pre, word) TICL_IMAP_COMB2(pre, word)
@@ -119,9 +129,9 @@ typedef struct
 typedef struct
 {
     TICL_IMAP_ENTRY_NAME *_entries; // slot i holds key min_key + i
-    uint64_t cap;                   // number of slots
+    uint64_t _cap;                  // number of slots
     uint64_t len;                   // live entries
-    int64_t min_key;                // key of slot 0
+    int64_t _min_key;               // key of slot 0
 } TICL_IMAP_NAME;
 
 #ifdef TICL_IMAP_DECLS_ONLY
@@ -149,6 +159,9 @@ bool TICL_IMAP_remove(TICL_IMAP_NAME *m, int64_t key);
 
 #else
 
+/// Initializes m to cover [min_key, min_key + cap), all slots empty.
+/// cap 0 is treated as 1. m must be zero-init. The range must fit in
+/// int64 keys: min_key + cap - 1 <= INT64_MAX (asserted).
 TICL_IMAP_LINKAGE
 TiclAllocResult TICL_IMAP_init(
     TICL_IMAP_NAME *m, int64_t min_key, uint64_t cap, TiclAllocator allocator)
@@ -157,48 +170,100 @@ TiclAllocResult TICL_IMAP_init(
     assert(m->_entries == nullptr);
     TiclAllocResult res = {0};
     cap = cap == 0 ? 1 : cap;
+    // unsigned: exact for any min_key, no signed overflow
+    assert(cap - 1 <= (uint64_t)INT64_MAX - (uint64_t)min_key);
 
     res = ticl_alloc_n(allocator, TICL_IMAP_ENTRY_NAME, cap);
     if (res.err != TiclAllocError_None)
         goto cleanup;
 
     m->_entries = res.ptr;
-    m->min_key = min_key;
-    m->cap = cap;
+    m->_min_key = min_key;
+    m->_cap = cap;
     m->len = 0;
 
 cleanup:
     return res;
 }
 
+/// Frees the entries array and resets m to zero-init. (With the bump and
+/// arena allocators free is a no-op; their memory is reclaimed by reset.)
 TICL_IMAP_LINKAGE
 void TICL_IMAP_deinit(TICL_IMAP_NAME *m, TiclAllocator allocator)
 {
     assert(m);
-    ticl_free_n(allocator, m->_entries, m->cap);
+    ticl_free_n(allocator, m->_entries, m->_cap);
     *m = (TICL_IMAP_NAME){0};
 }
 
+/// Upserts value at key, growing the covered range when key lies outside
+/// it: reallocates to the exact new span, moving the live slots up when
+/// the range grows downward. On a zero-init map, establishes an 8-slot
+/// range starting at key (the init range invariant applies). Invalidates
+/// pointers handed out by get. On allocation failure the map is unchanged.
 TICL_IMAP_LINKAGE
 TiclAllocResult TICL_IMAP_put(
     TICL_IMAP_NAME *m, int64_t key, TICL_IMAP_V value, TiclAllocator allocator)
 {
     assert(m);
-    // TODO: upsert, growing to cover the key. On a zero-init map, establish
-    // the range around the key (min_key = key, small initial cap). Key above
-    // the range: realloc with a doubled-until-covers cap, zero the new tail.
-    // Key below min_key: realloc, memmove live slots up by the rebase
-    // distance, zero the new head, lower min_key. Direct index, no probing.
+    TiclAllocResult res = {0};
+
+    if (m->_entries == nullptr || m->_cap == 0) {
+        res = TICL_IMAP_init(m, key, 8, allocator);
+        if (res.err != TiclAllocError_None)
+            goto cleanup;
+    }
+
+    int64_t effective_min_key = key < m->_min_key ? key : m->_min_key;
+    int64_t effective_max_key = m->_min_key + (int64_t)(m->_cap - 1);
+    effective_max_key = key > effective_max_key ? key : effective_max_key;
+
+    // unsigned subtraction is exact for operands originally signed
+    uint64_t new_cap =
+        (uint64_t)effective_max_key - (uint64_t)effective_min_key + 1;
+    if (new_cap == 0) {
+        res.err = TiclAllocError_Overflow;
+        goto cleanup;
+    }
+    if (new_cap > m->_cap) {
+        res = ticl_realloc(allocator, m->_entries, m->_cap, new_cap);
+        if (res.err != TiclAllocError_None)
+            goto cleanup;
+
+        m->_entries = res.ptr;
+
+        if (effective_min_key < m->_min_key) {
+            // we have to move the old elements up so we don't corrupt the keys
+            memmove(m->_entries + m->_min_key - effective_min_key, m->_entries,
+                ticl_calc_size(sizeof(TICL_IMAP_ENTRY_NAME), m->_cap));
+            memset(m->_entries, 0,
+                ticl_calc_size(sizeof(TICL_IMAP_ENTRY_NAME),
+                    m->_min_key - effective_min_key));
+        }
+
+        m->_cap = new_cap;
+        m->_min_key = effective_min_key;
+    }
+
+    uint64_t idx = (uint64_t)key - (uint64_t)m->_min_key;
+    m->len += m->_entries[idx].state == TiclImapSlotEmpty;
+    m->_entries[idx] =
+        (TICL_IMAP_ENTRY_NAME){.state = TiclImapSlotOccupied, .value = value};
+
+cleanup:
+    return res;
 }
 
+/// Upserts value at key without allocating. Returns false, leaving m
+/// unchanged, when key is outside [min_key, min_key + cap).
 TICL_IMAP_LINKAGE
 bool TICL_IMAP_put_within_bounds(
     TICL_IMAP_NAME *m, int64_t key, TICL_IMAP_V value)
 {
     assert(m);
     bool res = false;
-    int64_t idx = key - m->min_key;
-    if (idx < 0 || (uint64_t)idx >= m->cap)
+    uint64_t idx = (uint64_t)key - (uint64_t)m->_min_key;
+    if (idx >= m->_cap)
         goto cleanup;
 
     TICL_IMAP_ENTRY_NAME *entry = &m->_entries[idx];
@@ -211,13 +276,16 @@ cleanup:
     return res;
 }
 
+/// Returns a pointer into the entries array holding the value at key, or
+/// nullptr when key is out of range or its slot is empty. Any put that
+/// grows the range invalidates the pointer.
 TICL_IMAP_LINKAGE
 TICL_IMAP_V *TICL_IMAP_get(TICL_IMAP_NAME *m, int64_t key)
 {
     assert(m);
     TICL_IMAP_V *res = nullptr;
-    int64_t idx = key - m->min_key;
-    if (idx < 0 || (uint64_t)idx >= m->cap)
+    uint64_t idx = (uint64_t)key - (uint64_t)m->_min_key;
+    if (idx >= m->_cap)
         goto cleanup;
 
     TICL_IMAP_ENTRY_NAME *entry = &m->_entries[idx];
@@ -228,13 +296,15 @@ cleanup:
     return res;
 }
 
+/// Clears the slot at key and returns true when the key existed; false
+/// for absent or out-of-range keys. The range never shrinks.
 TICL_IMAP_LINKAGE
 bool TICL_IMAP_remove(TICL_IMAP_NAME *m, int64_t key)
 {
     assert(m);
     bool res = false;
-    int64_t idx = key - m->min_key;
-    if (idx < 0 || (uint64_t)idx >= m->cap)
+    uint64_t idx = (uint64_t)key - (uint64_t)m->_min_key;
+    if (idx >= m->_cap)
         goto cleanup;
 
     TICL_IMAP_ENTRY_NAME *entry = &m->_entries[idx];

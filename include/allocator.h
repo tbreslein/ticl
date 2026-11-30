@@ -90,7 +90,16 @@ typedef struct
 #define ticl_alloc_n(a, T, n)                                                  \
     ((a).m->alloc((a).self, ticl_calc_size(sizeof(T), (n)), alignof(T)))
 
+/// Allocated size bytes, and returns a TiclAllocResult
 #define ticl_alloc_bytes(a, size) ((a).m->alloc((a).self, (size), 2))
+
+/// Reallocates ptr from old_size to new_size (units are the size of the type
+/// behind the pointer), and returns a TiclAllocResult
+#define ticl_realloc(a, ptr, old_size, new_size)                               \
+    ((a).m->realloc((a).self, (ptr),                                           \
+        ticl_calc_size(sizeof(typeof(*(ptr))), old_size),                      \
+        ticl_calc_size(sizeof(typeof(*(ptr))), new_size),                      \
+        alignof(typeof(*(ptr)))))
 
 /// Free an item allocated with ticl_alloc. Note that bump and arena
 /// allocators implement free as a no-op: their memory is reclaimed all at
