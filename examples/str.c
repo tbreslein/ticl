@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
-#include "../include/string.h"
+#include "../include/str.h"
 #include <inttypes.h>
 #include <stdio.h>
 

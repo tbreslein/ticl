@@ -16,6 +16,6 @@ TICL_TEST_MAIN()
     TICL_RUN_TEST_SUITE(intmap);
     TICL_RUN_TEST_SUITE(ring_buffer);
     TICL_RUN_TEST_SUITE(single_linked_list);
-    TICL_RUN_TEST_SUITE(string);
+    TICL_RUN_TEST_SUITE(str);
     TICL_RUN_TEST_SUITE(test);
 }

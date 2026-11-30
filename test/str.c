@@ -1,6 +1,6 @@
 #include <string.h>
 
-#include "../include/string.h"
+#include "../include/str.h"
 #include "../include/test.h"
 
 // memcmp-based equality, since ticl strings/views are not NUL-terminated
@@ -466,7 +466,7 @@ TICL_TEST_CASE(append_grows_across_arena_nodes)
     ticl_allocator_arena_deinit(&arena);
 }
 
-TICL_TEST_SUITE(string)
+TICL_TEST_SUITE(str)
 {
     TICL_RUN_TEST_CASE(string_from_c_string);
     TICL_RUN_TEST_CASE(view_from_string_basic);

@@ -1,4 +1,4 @@
-/* ticl/string.h
+/* ticl/str.h
  * Version: v0.1.0
  *
  * Copyright © 2026 Tommy Breslein <https://www.codeberg.org/tbreslein>
@@ -10,8 +10,8 @@
  * actual strings
  */
 
-#ifndef TICL_STRING_H
-#define TICL_STRING_H
+#ifndef TICL_STR_H
+#define TICL_STR_H
 
 #include "allocator.h"
 #include <stdarg.h>
@@ -326,4 +326,4 @@ ticl_string_view_substr(TiclStringView view, uint64_t offset, uint64_t len)
         res, (TiclStringView){s, strlen(s)});
 }
 
-#endif // TICL_STRING_H
+#endif // TICL_STR_H

@@ -186,8 +186,7 @@ cleanup:
     return res;
 }
 
-/// Frees the entries array and resets m to zero-init. (With the bump and
-/// arena allocators free is a no-op; their memory is reclaimed by reset.)
+/// Frees the entries array and resets m to zero-init.
 TICL_IMAP_LINKAGE
 void TICL_IMAP_deinit(TICL_IMAP_NAME *m, TiclAllocator allocator)
 {
