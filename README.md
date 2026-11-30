@@ -19,8 +19,8 @@ Targets 64-bit systems only: sizes, lengths and capacities are fixed-width
 | [x] ring-buffer.h        | generic ring buffer                                 |
 | [x] hashmap.h            | generic hash map                                    |
 | [x] hashset.h            | generic hash set                                    |
-| [ ] intmap.h             | semi-generic array map for constrained integer keys |
-| [ ] bitset.h             | semi-generic bit set for constrained integer keys   |
+| [x] intmap.h             | semi-generic array map for constrained integer keys |
+| [x] bitset.h             | semi-generic bit set for constrained integer keys   |
 | ALGORITHMS               |                                                     |
 | [ ] sort.h               | generic sorting algorithms                          |
 | PARSERS                  |                                                     |
