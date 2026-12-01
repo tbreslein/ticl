@@ -29,7 +29,7 @@ Targets 64-bit systems only: sizes, lengths and capacities are fixed-width
 | [ ] markdown.h           | minimal markdown parser, not fully spec-compliant   |
 | MISC                     |                                                     |
 | [x] test.h               | testing framework                                   |
-| [ ] bench.h              | microbenchmark framework                            |
+| [x] bench.h              | microbenchmark framework                            |
 
 ## development
 
