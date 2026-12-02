@@ -23,8 +23,6 @@ Targets 64-bit systems only: sizes, lengths and capacities are fixed-width
 | [x] bitset.h             | semi-generic bit set for integer keys         |
 | ALGORITHMS               |                                               |
 | [x] sort.h               | generic sorting algorithms                    |
-| PARSERS                  |                                               |
-| [ ] args.h               | minimal cli args parser                       |
 | MISC                     |                                               |
 | [x] test.h               | testing framework                             |
 | [x] bench.h              | microbenchmark framework                      |
