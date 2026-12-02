@@ -7,27 +7,27 @@ Targets 64-bit systems only: sizes, lengths and capacities are fixed-width
 
 ## modules
 
-| file name                | description                                         |
-| ------------------------ | --------------------------------------------------- |
-| DATA STRUCTURES          |                                                     |
-| [x] allocator.h          | allocators: bump, bump-arenas, scratch-arenas       |
-| [x] str.h                | length based strings                                |
-| [x] dynarray.h           | generic dynamic array                               |
-| [x] single-linked-list.h | generic single linked list                          |
-| [x] double-linked-list.h | generic double linked list                          |
-| [x] heap.h               | generic min/max heap                                |
-| [x] ring-buffer.h        | generic ring buffer                                 |
-| [x] hashmap.h            | generic hash map                                    |
-| [x] hashset.h            | generic hash set                                    |
-| [x] intmap.h             | semi-generic array map for constrained integer keys |
-| [x] bitset.h             | semi-generic bit set for constrained integer keys   |
-| ALGORITHMS               |                                                     |
-| [x] sort.h               | generic sorting algorithms                          |
-| PARSERS                  |                                                     |
-| [ ] args.h               | minimal cli args parser                             |
-| MISC                     |                                                     |
-| [x] test.h               | testing framework                                   |
-| [x] bench.h              | microbenchmark framework                            |
+| file name                | description                                   |
+| ------------------------ | --------------------------------------------- |
+| DATA STRUCTURES          |                                               |
+| [x] allocator.h          | allocators: bump, bump-arenas, scratch-arenas |
+| [x] str.h                | length based strings                          |
+| [x] dynarray.h           | generic dynamic array                         |
+| [x] single-linked-list.h | generic single linked list                    |
+| [x] double-linked-list.h | generic double linked list                    |
+| [x] heap.h               | generic min/max heap                          |
+| [x] ring-buffer.h        | generic ring buffer                           |
+| [x] hashmap.h            | generic hash map                              |
+| [x] hashset.h            | generic hash set                              |
+| [x] intmap.h             | semi-generic array map for integer keys       |
+| [x] bitset.h             | semi-generic bit set for integer keys         |
+| ALGORITHMS               |                                               |
+| [x] sort.h               | generic sorting algorithms                    |
+| PARSERS                  |                                               |
+| [ ] args.h               | minimal cli args parser                       |
+| MISC                     |                                               |
+| [x] test.h               | testing framework                             |
+| [x] bench.h              | microbenchmark framework                      |
 
 ## development
 

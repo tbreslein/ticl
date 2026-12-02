@@ -1,4 +1,10 @@
-# macOS system noise: libobjc/dyld initializers allocate and never free
+# macOS's Objective-C runtime initializer allocates class metadata at process
+# startup and never frees it (deliberately cached for the process lifetime).
+# Without this, every sanitized binary on macOS would report ~120 bytes of
+# leaks that no user code caused.
 leak:libobjc.A.dylib
-# macOS libc keeps dtoa's bigint freelist (printf %f) alive past exit
+
+# macOS libc caches bigint buffers internally on the first printf of a %f
+# (double-to-string conversion) and keeps the freelist past exit. Triggered
+# by the bench module's %8.1f report output.
 leak:__dtoa
