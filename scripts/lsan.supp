@@ -1,2 +1,4 @@
 # macOS system noise: libobjc/dyld initializers allocate and never free
 leak:libobjc.A.dylib
+# macOS libc keeps dtoa's bigint freelist (printf %f) alive past exit
+leak:__dtoa

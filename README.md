@@ -22,11 +22,9 @@ Targets 64-bit systems only: sizes, lengths and capacities are fixed-width
 | [x] intmap.h             | semi-generic array map for constrained integer keys |
 | [x] bitset.h             | semi-generic bit set for constrained integer keys   |
 | ALGORITHMS               |                                                     |
-| [ ] sort.h               | generic sorting algorithms                          |
+| [x] sort.h               | generic sorting algorithms                          |
 | PARSERS                  |                                                     |
 | [ ] args.h               | minimal cli args parser                             |
-| [ ] yaml.h               | minimal yaml parser, not fully spec-compliant       |
-| [ ] markdown.h           | minimal markdown parser, not fully spec-compliant   |
 | MISC                     |                                                     |
 | [x] test.h               | testing framework                                   |
 | [x] bench.h              | microbenchmark framework                            |
